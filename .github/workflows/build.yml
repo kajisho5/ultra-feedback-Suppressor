@@ -233,7 +233,7 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           tar xf plugins.tar
-          .github/readme.sh volund-source > build/windows/README.txt
+          .github/guide.sh volund-source > build/windows/README.txt
           (cd build/windows && zip -qry "$GITHUB_WORKSPACE/ultra-feedback-suppressor-$VERSION-windows.zip" . -x '*.clap' -x '*.clap/*')
           mv "ultra-feedback-suppressor-$VERSION.dmg" "ultra-feedback-suppressor-$VERSION-macos.dmg"
           gh release create "v$VERSION" ./*-windows.zip ./*-macos.dmg --target "$GITHUB_SHA" --prerelease --title "Ultra Feedback Suppressor $VERSION" --notes-file docs/RELEASE.md
