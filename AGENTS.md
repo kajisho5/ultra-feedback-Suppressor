@@ -16,6 +16,7 @@
 | `src/rehearse.rs` | ハウリング取り。固定ノッチの追加、深さ、終わる条件 |
 | `src/engine.rs` | 上の部品をつなぐ。volundに依存しない |
 | `src/parts.rs`・`src/telemetry.rs` | 画面の部品と、画面へ送る値 |
+| `src/language.rs` | 画面の言語（英語と日本語）と、その保存 |
 | `src/tests.rs` | DSPのテスト。閉ループのハウリング試験を含む |
 
 `volund.lock` と `Cargo.lock` は手で直さず、コミットする。`build/` はコミットしない。

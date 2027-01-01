@@ -5,6 +5,7 @@ use crate::detect::{Event, Phase, next};
 use crate::engine::Engine;
 use crate::judge::{FACTS, Judge, SPAN};
 use crate::fft::Fft;
+use crate::language;
 use crate::layout::Layout;
 use crate::rehearse::{Fixed, Kept, Rehearsal, Stage};
 use crate::shape::{FLOOR_DB, before_strength, spread, strength};
@@ -141,6 +142,14 @@ fn telemetry_survives_the_trip() {
 
 // ---- 画面
 
+/// 言語は全部の画面に効くので、表示を見るテストは1つずつ動かす
+fn speak(japanese: bool) -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let turn = TURN.lock().unwrap_or_else(|broken| broken.into_inner());
+    language::set(japanese);
+    turn
+}
+
 /// ノッチ `count` 個の状態を一巡ぶん送り、表示を返す
 fn status(piece: &mut dyn volund::draw::Piece, rate: f32, count: usize, gr_db: f32, limit: bool, full: bool) -> String {
     let words: Vec<f32> = (0..17).map(|slot| {
@@ -155,28 +164,82 @@ fn status(piece: &mut dyn volund::draw::Piece, rate: f32, count: usize, gr_db: f
 
 #[test]
 fn status_tells_when_to_lower_the_fader() {
+    let _turn = speak(false);
     let mut piece = crate::parts::curve(&[]);
     let mut say = |count, gr_db, limit, full| status(&mut *piece, 48000.0, count, gr_db, limit, full);
+    assert_eq!(say(0, 0.0, false, false), "No feedback detected");
+    assert_eq!(say(2, -12.0, false, false), "Suppressing 2 frequencies");
+    // Strengthが低く、GRが浅くても、検出とGR上限は伝える
+    assert_eq!(say(1, -0.5, false, false), "Suppressing 1 frequency");
+    assert!(say(1, -0.5, true, false).contains("at GR limit.  Lower the ch fader"));
+    assert!(say(15, -12.0, false, true).contains("All 16 notches in use"));
+    assert!(say(16, -12.0, false, false).contains("All 16 notches in use"));
+    language::set(true);
     assert_eq!(say(0, 0.0, false, false), "ハウリング未検出");
     assert_eq!(say(2, -12.0, false, false), "2 か所を抑制中");
-    // Strengthが低く、GRが浅くても、検出とGR上限は伝える
-    assert_eq!(say(1, -0.5, false, false), "1 か所を抑制中");
     assert!(say(1, -0.5, true, false).contains("GR上限"));
-    assert!(say(15, -12.0, false, true).contains("すべて使用中"));
     assert!(say(16, -12.0, false, false).contains("すべて使用中"));
 }
 
 /// Bypassの間はNaNが届く。前のノッチを表示し続けない
 #[test]
 fn display_clears_while_bypassed() {
+    let _turn = speak(false);
     let mut piece = crate::parts::curve(&[]);
-    assert!(status(&mut *piece, 48000.0, 1, -30.0, true, false).contains("GR上限"));
+    assert!(status(&mut *piece, 48000.0, 1, -30.0, true, false).contains("GR limit"));
     for _ in 0..30 {
         let words = [f32::NAN; 24];
         piece.hear(&volund::draw::Sound { left: &words, right: &words, rate: 1500.0 });
         piece.step(0.016);
     }
-    assert_eq!(piece.says(), "ハウリング未検出");
+    assert_eq!(piece.says(), "No feedback detected");
+}
+
+/// 押した側の言語になり、音が止まっていても、ほかの部品を1度だけ描き直す
+#[test]
+fn language_follows_the_pressed_side() {
+    use volund::draw::{Phase, Touch, at};
+    let _turn = speak(false);
+    let (mut tongues, mut curve, mut board) = (crate::parts::language(&[]), crate::parts::curve(&[]), crate::parts::rehearse(&[]));
+    board.hear(&volund::draw::Sound { left: &[], right: &[], rate: 1500.0 });
+    (0..60).for_each(|_| { curve.step(0.016); board.step(0.016); });
+    let mut press = |from: f32, to: f32| {
+        for (phase, x) in [(Phase::Down, from), (Phase::Up, to)] {
+            tongues.touch(&Touch { phase, at: at(x, 11.0), from: at(from, 11.0), turn: at(0.0, 0.0), taps: 1, fine: false });
+        }
+        language::is_japanese()
+    };
+    assert!(!press(80.0, 20.0) && !press(80.0, 300.0), "押した所から外れて離したら、切り替えない");
+    assert!(!press(20.0, 20.0));
+    assert!(press(80.0, 80.0));
+    assert!(press(80.0, 80.0), "同じ側をもう一度押しても戻らない");
+    assert!(curve.step(0.016) && !curve.step(0.016));
+    assert!(board.step(0.016) && !board.step(0.016));
+    assert_eq!(curve.says(), "ハウリング未検出");
+    assert!(!press(20.0, 20.0));
+}
+
+/// 保存できなかったときは、次の画面を開いても、古いファイルの言語に戻さない
+#[test]
+fn language_stays_when_it_cannot_be_saved() {
+    let _turn = speak(false);
+    let folder = std::env::temp_dir().join(format!("ufs-language-{}", std::process::id()));
+    let (good, bad) = (folder.join("new/language.txt"), folder.join("new/language.txt/inside/language.txt"));
+    language::save_to(&good);
+    language::set(true);
+    language::save_to(&bad);
+    language::recall_from(&good);
+    assert!(language::is_japanese());
+    language::save_to(&good);
+    language::set(false);
+    language::recall_from(&good);
+    assert!(language::is_japanese(), "保存できるようになったら、また読む");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn language_file_ignores_what_it_does_not_know() {
+    assert_eq!(["en\n", "ja\r\n", "", "fr", "ja en"].map(language::parse), [Some(false), Some(true), None, None, None]);
 }
 
 // ---- 検出器
@@ -1039,6 +1102,7 @@ fn rehearsal_news_survives_the_trip() {
 
 #[test]
 fn status_guides_the_rehearsal() {
+    let _turn = speak(false);
     let mut piece = crate::parts::curve(&[]);
     let mut say = |words: &[Word]| {
         let words: Vec<f32> = words.iter().map(|word| word.pack()).collect();
@@ -1046,8 +1110,11 @@ fn status_guides_the_rehearsal() {
         piece.step(0.016);
         piece.says()
     };
-    assert!(say(&[Word::Stage(Stage::Running)]).contains("ゆっくり上げて"));
-    let text = say(&[Word::Fixed(0, Fixed { hz: 800.0, gr_db: -6.0 }), Word::Stage(Stage::Done)]);
+    assert!(say(&[Word::Stage(Stage::Running)]).contains("Raise the ch fader slowly"));
+    let done = [Word::Fixed(0, Fixed { hz: 800.0, gr_db: -6.0 }), Word::Stage(Stage::Done)];
+    assert_eq!(say(&done), "1 fixed notch set.  Lower the ch fader by 6 dB");
+    language::set(true);
+    let text = say(&done);
     assert!(text.contains("固定ノッチ1本") && text.contains("6 dB下げて"), "{text}");
     assert_eq!(say(&[Word::Stage(Stage::Idle)]), "ハウリング未検出");
 }

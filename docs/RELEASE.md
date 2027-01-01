@@ -1,4 +1,7 @@
-The fifth trial version. A logo now appears next to the product name on the screen. Sound processing and operation are the same as in v0.4.0.
+The sixth trial version. The screen is now in English, and you can switch it to Japanese. Sound processing is the same as in v0.4.0.
+
+- **Language switch:** press "English / 日本語" at the upper right. It changes the status and warning messages in every instance on the computer, and the setting is kept for the next time. Button names stay in English
+- **Renamed buttons:** ハウリング取り is now Ring Out, and 全消去 is now Clear All. They work as before
 
 Changes made in v0.4.0 (if you are updating from v0.3.0 or earlier):
 
@@ -18,7 +21,10 @@ Before you use it:
 <details>
 <summary>日本語</summary>
 
-5回目の試用バージョン。画面の製品名の横にロゴを入れた。音の処理と操作は、v0.4.0と同じ。
+6回目の試用バージョン。画面の文が英語になり、日本語に切り替えられる。音の処理は、v0.4.0と同じ。
+
+- **言語の切り替え：** 右上の「English / 日本語」を押す。状態と警告の文が、そのパソコンで開く全部の画面で切り替わり、次に開いたときも同じ言語になる。ボタンの名前は英語のまま
+- **ボタン名の変更：** 「ハウリング取り」はRing Out、「全消去」はClear Allになった。使い方は同じ
 
 v0.4.0で変わった点（v0.3.0以前から入れ替えるとき）：
 

@@ -4,8 +4,8 @@
 [plugin]
 id       = "io.github.kajisho5.ultra-feedback-suppressor"
 name     = "Ultra Feedback Suppressor"
-version  = "0.4.1"
-summary  = "ハウリングを検出し、その周波数だけを自動でカットする"
+version  = "0.5.0"
+summary  = "Detects acoustic feedback and automatically cuts only that frequency"
 features = ["equalizer", "restoration"]
 
 [maker]
@@ -21,7 +21,7 @@ replay = false # 検出した結果で音が変わるので、計算済みの音
 [[param]]
 id      = "strength"
 name    = "Strength"
-help    = "抑制の強さ。下げるほどノッチが浅くなり、0 %でカットしない"
+help    = "Amount of suppression. Lower values make the notches shallower, and 0 % makes no cuts"
 unit    = "%"
 min     = 0.0
 max     = 100.0
@@ -30,7 +30,7 @@ default = 100.0
 [[param]]
 id      = "mute"
 name    = "Mute"
-help    = "出力を止める。ハウリングが止まらないときに使う"
+help    = "Silences the output. Use it when feedback does not stop"
 steps   = ["Off", "On"]
 default = "Off"
 
@@ -38,21 +38,21 @@ default = "Off"
 [[action]]
 id   = "mute_button"
 name = "Mute"
-help = "出力を止める。もう一度押すと戻る。ハウリングが止まらないときに使う"
+help = "Silences the output. Press again to bring it back. Use it when feedback does not stop"
 look = "ink"
 
 # リハの間だけ使う。本番中の誤操作を防ぐため、長押しにする
 [[action]]
 id   = "rehearse"
-name = "ハウリング取り"
-help = "長押しで始め、もう一度の長押しで終える。始めたらchフェーダーをゆっくり上げると、鳴った周波数に浅いノッチを最大8本固定する"
+name = "Ring Out"
+help = "Press and hold to start, press and hold again to stop. Then raise the channel fader slowly: up to 8 shallow notches are fixed at the frequencies that ring"
 look = "ink"
 hold = true
 
 [[action]]
 id   = "erase"
-name = "全消去"
-help = "長押しで、固定ノッチを全部消す"
+name = "Clear All"
+help = "Press and hold to remove all fixed notches"
 look = "ink"
 hold = true
 
@@ -108,6 +108,11 @@ at      = [0, 48]
 own     = "parts::curve"
 readout = "notches"
 at      = [0, 48]
+
+# 曲線の部品に重なるので、そのあとに書く。あとに書いたほうが、押したときに受け取る
+[[place]]
+own = "parts::language"
+at  = [596, 50]
 
 [[place]]
 own    = "parts::strength"
