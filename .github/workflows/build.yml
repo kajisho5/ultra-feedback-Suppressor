@@ -128,13 +128,7 @@ jobs:
         run: volund temper --lang ja
       - name: AUの検査（auval）
         if: runner.os == 'macOS'
-        run: |
-          plugin="build/macos/Ultra Feedback Suppressor.component"
-          mkdir -p ~/Library/Audio/Plug-Ins/Components
-          cp -R "$plugin" ~/Library/Audio/Plug-Ins/Components/
-          killall -9 AudioComponentRegistrar 2>/dev/null || true
-          read_code() { /usr/libexec/PlistBuddy -c "Print :AudioComponents:0:$1" "$plugin/Contents/Info.plist"; }
-          auval -v "$(read_code type)" "$(read_code subtype)" "$(read_code manufacturer)"
+        run: .github/auval.sh
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -157,11 +151,33 @@ jobs:
       readme: build/README.txt
     secrets: inherit
 
+  # 配るファイルそのものを検査する
   check-signed:
-    needs: sign
-    runs-on: macos-26
-    timeout-minutes: 15
+    needs: [check, sign]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/volund
+            ~/validators
+          key: tools-${{ matrix.os }}-${{ env.VOLUND }}-${{ env.RUST }}-${{ env.CLAP_VALIDATOR }}-${{ env.VST3_SDK }}
+          fail-on-cache-miss: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: plugins
       - uses: actions/download-artifact@v8
         with:
           name: ultra-feedback-suppressor-notarized
@@ -169,23 +185,24 @@ jobs:
         run: |
           xcrun stapler validate ./*.dmg
           spctl -a -vv -t open --context context:primary-signature ./*.dmg
-          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/disk" ./*.dmg
-          ls "$RUNNER_TEMP/disk"
-          [ -s "$RUNNER_TEMP/disk/README.txt" ]
+          disk="$RUNNER_TEMP/disk"
+          hdiutil attach -nobrowse -readonly -mountpoint "$disk" ./*.dmg
+          [ -s "$disk/README.txt" ]
+          tar xf plugins.tar
           for kind in vst3 component; do
-            plugin="$RUNNER_TEMP/disk/Ultra Feedback Suppressor.$kind"
-            codesign --verify --strict --deep --verbose=2 "$plugin"
-            codesign --test-requirement='=notarized' --verify --verbose=2 "$plugin"
-            lipo "$plugin/Contents/MacOS/"* -verify_arch arm64 x86_64
+            plugin="Ultra Feedback Suppressor.$kind"
+            codesign --verify --strict --deep --verbose=2 "$disk/$plugin"
+            codesign --verify --test-requirement='=notarized' --verbose=2 "$disk/$plugin"
+            lipo "$disk/$plugin/Contents/MacOS/"* -verify_arch arm64 x86_64
+            rm -r "build/macos/$plugin"
+            cp -R "$disk/$plugin" build/macos/
           done
-      - name: 署名後のAUの検査（auval）
+      - name: 署名後の全項目の検査
         run: |
-          plugin="$RUNNER_TEMP/disk/Ultra Feedback Suppressor.component"
-          mkdir -p ~/Library/Audio/Plug-Ins/Components
-          cp -R "$plugin" ~/Library/Audio/Plug-Ins/Components/
-          killall -9 AudioComponentRegistrar 2>/dev/null || true
-          read_code() { /usr/libexec/PlistBuddy -c "Print :AudioComponents:0:$1" "$plugin/Contents/Info.plist"; }
-          auval -v "$(read_code type)" "$(read_code subtype)" "$(read_code manufacturer)"
+          export VOLUND_CLAP_VALIDATOR=~/validators/clap-validator VOLUND_VST3_VALIDATOR=~/validators/vst3-validator
+          ~/volund/bin/volund temper --lang ja
+      - name: 署名後のAUの検査（auval）
+        run: .github/auval.sh
 
   release:
     needs: [build, check, check-signed]

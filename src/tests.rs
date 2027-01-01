@@ -301,6 +301,8 @@ fn keeps_notches_while_muted() {
     assert_eq!(run(750, 0.2, false), FLOOR_DB);
     assert_eq!(run(7500, 0.0, true), FLOOR_DB);
     assert_eq!(run(4500, 0.0, false), 0.0);
+    // Mute中の持続音は、ループが切れているのでハウリングではない
+    assert_eq!(run(1500, 0.2, true), 0.0);
 }
 
 /// 17か所目のハウリングが来て、空きノッチがなければ知らせる

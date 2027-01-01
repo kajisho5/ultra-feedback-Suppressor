@@ -194,7 +194,7 @@ impl Detector {
     }
 
     /// `db` は0〜ナイキストの、ビンごとのレベル（dBFS）。
-    /// `muted` の間はループが切れてハウリングが見えないので、ノッチを戻さない
+    /// `muted` の間はループが切れているので、ハウリングは起きず、止まったかどうかも分からない。ノッチをそのまま保つ
     pub fn hop(&mut self, db: &[f32], muted: bool) {
         // sums[i] は db[0..i] の和
         let mut sum = 0.0;
@@ -204,6 +204,11 @@ impl Detector {
         }
         self.find(db);
         self.track();
+        if muted {
+            self.notches.iter_mut().for_each(|notch| (notch.limit, notch.stuck) = (false, 0.0));
+            self.full = 0.0;
+            return;
+        }
         let mut howls = [None; TRACKS];
         for (howl, track) in howls.iter_mut().zip(&self.tracks) {
             *howl = self.howling(track).then_some(track.bin * self.bin_hz);
@@ -217,7 +222,7 @@ impl Detector {
                     *howl = None;
                 }
             }
-            notch.go(howling, muted, self.seconds, &self.tuning);
+            notch.go(howling, self.seconds, &self.tuning);
         }
         self.full = (self.full - self.seconds).max(0.0);
         for (hz, track) in howls.into_iter().zip(&self.tracks) {
@@ -228,7 +233,7 @@ impl Detector {
                 break;
             };
             *free = Notch { hz, ..Notch::default() };
-            free.go(true, muted, self.seconds, &self.tuning);
+            free.go(true, self.seconds, &self.tuning);
         }
     }
 
@@ -312,9 +317,8 @@ impl Detector {
 }
 
 impl Notch {
-    fn go(&mut self, howling: bool, muted: bool, seconds: f32, t: &Tuning) {
-        let passed = if muted { 0.0 } else { seconds };
-        self.waited = if howling { 0.0 } else { self.waited + passed };
+    fn go(&mut self, howling: bool, seconds: f32, t: &Tuning) {
+        self.waited = if howling { 0.0 } else { self.waited + seconds };
         let event = if howling {
             Event::Howling
         } else if self.phase == Phase::Release && self.gr_db >= 0.0 {
@@ -327,7 +331,7 @@ impl Notch {
         self.phase = next(self.phase, event);
         match self.phase {
             Phase::Attack => self.gr_db = (self.gr_db - t.attack * seconds).max(FLOOR_DB),
-            Phase::Release => self.gr_db = (self.gr_db + t.release * passed).min(0.0),
+            Phase::Release => self.gr_db = (self.gr_db + t.release * seconds).min(0.0),
             Phase::Idle | Phase::Hold => {}
         }
         self.stuck = if howling && self.gr_db <= FLOOR_DB { self.stuck + seconds } else { 0.0 };

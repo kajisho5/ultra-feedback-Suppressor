@@ -1,4 +1,4 @@
-//! 画面の部品：縦線のアナライザー、重ねて描くEQカーブ、Strength、Output（docs/DESIGN.md 7章）
+//! 画面の部品：縦線のアナライザー、重ねて描くEQカーブ、Strength、Output、Mute（docs/DESIGN.md 7章）
 
 use crate::bank::{warp, power};
 use crate::detect::MOST;
@@ -471,5 +471,71 @@ impl Piece for Meter {
     }
     fn says(&self) -> String {
         format!("Output {:.1} dB", self.top)
+    }
+}
+
+// ---- Mute
+
+const PAD: (f32, f32) = (188.0, 100.0);
+
+struct Switch {
+    knob: Knob,
+    on: f32,
+    seen: Spring,
+}
+
+pub fn mute(knobs: &[Knob]) -> Box<dyn Piece> {
+    Box::new(Switch { knob: knobs[0], on: 0.0, seen: Spring::new(0.0) })
+}
+
+impl Piece for Switch {
+    fn size(&self) -> (f32, f32) {
+        PAD
+    }
+    fn grabs(&self, _: Point) -> bool {
+        true
+    }
+    /// 離すのを待たず、押した瞬間に切り替える
+    fn touch(&mut self, touch: &Touch) {
+        if touch.phase == Phase::Down {
+            self.on = 1.0 - self.on;
+        }
+    }
+    fn key(&mut self, key: Key, _: bool) -> bool {
+        self.on = match key {
+            Key::Right | Key::Up | Key::End => 1.0,
+            Key::Left | Key::Down | Key::Home => 0.0,
+            _ => return false,
+        };
+        true
+    }
+    fn set(&mut self, values: &[f32]) {
+        self.on = values[0].round();
+    }
+    fn values(&self) -> &[f32] {
+        std::slice::from_ref(&self.on)
+    }
+    fn step(&mut self, seconds: f32) -> bool {
+        self.seen.go(self.on, 0.02, 0.002, seconds)
+    }
+    /// 入っている間は、白黒を反転する
+    fn draw(&self, to: &mut Sheet) {
+        let area = Area::of(0.0, 0.0, PAD.0, PAD.1);
+        to.frame(area, THIN, FAINT);
+        let on = self.seen.at.clamp(0.0, 1.0);
+        if on > 0.0 {
+            to.block(area, INK.times(on));
+        }
+        let ink = if on > 0.5 { GROUND } else { INK };
+        let mid = at(PAD.0 * 0.5, 40.0);
+        to.path((0..=48).map(|i| {
+            let (sin, cos) = (0.55 + (std::f32::consts::TAU - 1.1) * i as f32 / 48.0).sin_cos();
+            at(mid.x + 15.0 * sin, mid.y - 15.0 * cos)
+        }), 2.4, ink);
+        to.line(at(mid.x, mid.y - 18.0), at(mid.x, mid.y - 2.0), 2.4, ink);
+        to.text(if self.on > 0.5 { "Mute On" } else { self.knob.name() }, at(mid.x, 82.0), TITLE, ink, Side::Middle);
+    }
+    fn says(&self) -> String {
+        format!("{} {}", self.knob.name(), self.knob.text(self.on))
     }
 }
