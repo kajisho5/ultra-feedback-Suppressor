@@ -457,6 +457,16 @@ v0.3までの試験の部屋は、マイクとスピーカーの特性を129タ�
 
 - 色：地 `#16181b`、文字 `#eceef1`、警告 `#ff522e`。警告色は、GR上限、ノッチの使い切り、ハウリング取りの直後だけに使い、文字でも示す。
 - 書体：Geist（volund内蔵）、日本語はOS標準。
+- ロゴ：縦線のアナライザーで、飛び出した1本の先だけを切り離した図形（2027-01-01決定）。画面では製品名の左に14×16 pxで置く。色は文字と同じで、警告色にはしない。
+
+| ファイル（`docs/logo/`） | 使う所 | 格子 |
+| --- | --- | --- |
+| `mark.svg` | 32 px以上 | 棒の幅3、間2。高さは8、16、12、16、8、先は6 |
+| `mark-small.svg`、画面 | 32 px未満 | 棒の幅2、間1。高さは5、10、7、10、5、先は4 |
+| `logo.svg`、`logo-dark.svg` | 製品名との横組み。明るい地用と暗い地用 | `mark.svg` と同じ |
+
+- ソーシャルプレビュー：`docs/design/social-preview.png`（1280×640）。文字は英語。GitHubの設定画面から登録する。スペクトルは架空。
+
 - 操作：Strength、Mute、Bypass、ハウリング取り、全消去、プリセット。Muteは本番中に押しやすい大きさにする。
 
 ## 8. 部品分割、状態管理、データ構造
@@ -491,13 +501,13 @@ v0.3までの試験の部屋は、マイクとスピーカーの特性を129タ�
 ## 9. フォルダ構成
 
 ```text
-├── AGENTS.md  CLAUDE.md  README.md
+├── AGENTS.md  CLAUDE.md  README.md  README.ja.md
 ├── volund.toml  Cargo.toml
 ├── src/   lib.rs  engine.rs  layout.rs  fft.rs  detect.rs  shape.rs  solve.rs  bank.rs
 │          judge.rs  judge.bin  rehearse.rs  telemetry.rs  parts.rs  tests.rs
 ├── tests/judge.bin      # AI判定の答え合わせ用
 ├── tests/states/        # 正式リリースごとの音の記録（volundが書く）
-├── docs/  DESIGN.md  design/
+├── docs/  DESIGN.md  design/  logo/
 ├── training/            # AI判定の学習（5.5）
 └── .github/workflows/   # ビルド、3つのOSでの検査、リリース
 ```
@@ -558,6 +568,7 @@ v0.3までの試験の部屋は、マイクとスピーカーの特性を129タ�
 | 鳴り直した周波数は、ホールドを延ばす（v0.4） | 2秒で戻すと、同じ周波数が何度も鳴るため（4.4、6.1） |
 | 空きノッチがないとき、止まって2秒以上のノッチも使い回す（v0.4） | 延びたホールドで枠がふさがると、新しいハウリングを止められないため（4.4） |
 | 低域のバンドを細かくした（v0.4） | 低域のノッチが広く、声の胴鳴りまで削れるため（4.6） |
+| 製品名の左にロゴを置いた（v0.4.1） | 依頼による。製品名は22 px右へ動く |
 | ノッチの使い切りでも警告 | 17か所目のハウリングは止められず、人の操作が要るため |
 
 ## 13. 根拠URL

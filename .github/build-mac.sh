@@ -14,4 +14,4 @@ git -C "$source" checkout -q FETCH_HEAD
 cargo install --locked --path "$source" --root "$RUNNER_TEMP/volund"
 
 "$RUNNER_TEMP/volund/bin/volund" forge --target macos --lang ja
-.github/readme.sh "$source" > build/README.txt
+.github/guide.sh "$source" > build/README.txt

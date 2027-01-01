@@ -1,3 +1,74 @@
+Installing Ultra Feedback Suppressor
+
+（日本語の説明は、英語の説明の下にあります）
+
+Windows (64-bit, Windows 10 or later)
+  Put the whole "Ultra Feedback Suppressor.vst3" folder in
+  C:\Program Files\Common Files\VST3
+
+macOS (11 or later, Apple silicon and Intel)
+  VST3 - put "Ultra Feedback Suppressor.vst3" in /Library/Audio/Plug-Ins/VST3
+  AU   - put "Ultra Feedback Suppressor.component" in /Library/Audio/Plug-Ins/Components
+
+Then rescan plugins in your DAW or host.
+
+Using it with the YAMAHA DM3, DM7 or QL1
+  1. Connect the console to the computer: USB or Dante for the DM3 and DM7, Dante for the QL1
+     (inserts on the DM3 need console firmware V2.00 or later)
+  2. In a VST3 host on the computer (such as VST Rack Elements, included with the DM3 and DM7),
+     load one instance for each microphone channel
+  3. In INSERT on the console channel, patch the insert out and the insert in
+     to the USB or Dante ports connected to the computer.
+     Set the insert point before the fader (PRE FADER or similar)
+  4. If the sound drops out, raise the driver's buffer size
+     (128 samples or more is recommended when running many instances at 96 kHz)
+  If the computer stops, the inserted sound stops too. Be ready to turn off INSERT on the console.
+  While the console channel is OFF, the notches release gradually. The plugin's Mute does not release them.
+
+First test with the DM3 (one USB cable, one microphone)
+  You need: a computer (Windows or Mac), a USB cable (Type-B, under 3 m), a microphone and a loudspeaker
+  Preparation
+  1. Check that the DM3 firmware is V2.00 or later
+  2. On the computer, install the Yamaha Steinberg USB Driver and VST Rack Elements, included with the DM3
+     (get it with the code on the "CUBASE AI DOWNLOAD INFORMATION" sheet)
+  3. Install this plugin (see above)
+  VST Rack
+  4. Connect [USB TO HOST] on the DM3 to the computer with the USB cable, and start VST Rack
+  5. In SETTINGS > Hardware, select the DM3 as the Audio device. Check that Sample Rate matches the DM3
+  6. Set both the input and the output of the rack to USB channel 1
+  7. Click an empty plugin slot and choose "Ultra Feedback Suppressor"
+  DM3
+  8. Lower the fader of the microphone channel and open the INSERT screen
+  9. Set both INSERT OUT PATCH and INSERT IN PATCH to USB channel 1
+  10. Set Insert Point to "Pre Fader" and turn INSERT on
+      If the INSERT button flashes, Insert Active on the console is OFF
+  Checking
+  11. Speak into the microphone. The two meters on the INSERT screen and the plugin's analyzer should move
+  12. Start with the loudspeaker volume low, and raise the channel fader slowly.
+      It is working if a notch appears at the frequency that starts to ring and the ringing stops
+  13. If it rings loudly, lower the channel fader at once
+  The VST Rack screen names come from Yamaha's user guide. These steps have not been tried on a real DM3 yet.
+
+Ring-out (for soundcheck)
+  The button is labeled "ハウリング取り" on the screen.
+  1. Place the microphone where it will be used. Without speaking into it, press and hold the button
+  2. Raise the channel fader slowly (about 1 to 2 dB per second)
+     Each frequency that rings is stopped automatically and becomes a fixed notch
+  3. It ends when all 8 notches are set, or when you press and hold the button again
+  4. Lower the channel fader by 6 dB, as shown on the screen
+  Automatic notches release gradually 2 seconds after the ringing stops.
+  If the same frequency rings again, they are held for 8, then 32 seconds.
+  Fixed notches are saved in the host's project. Press and hold "全消去" (Clear all) to remove them.
+  It does ring briefly, so warn the people around you and start with the volume low.
+
+The AI training recordings are credited at the end of the Japanese section below.
+The licenses of the components used follow after that.
+
+
+======================================================================
+日本語
+======================================================================
+
 Ultra Feedback Suppressor の入れ方
 
 Windows（64ビット、Windows 10以降）
