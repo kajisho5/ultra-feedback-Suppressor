@@ -189,8 +189,9 @@ impl Piece for Analyzer {
 /// 縦線1本につきいくつの点で描くか
 const FINE: usize = 4;
 const POINTS: usize = (BARS - 1) * FINE + 1;
-/// 同じノッチの値がこれより長く続いたら、処理が止まっている（Bypassか無音）とみなす
-const STALE: f32 = 0.1;
+/// 同じノッチの値がこれより長く続いたら、処理が止まっている（Bypassか無音）とみなす。
+/// 値はバッファごとにまとめて届くので、大きなバッファ（44.1 kHzの8192サンプルで0.19秒）より長くする
+const STALE: f32 = 0.3;
 
 struct Curve {
     rate: f32,
@@ -476,7 +477,7 @@ impl Piece for Meter {
 
 // ---- Mute
 
-/// `mute_button` と同じ大きさ
+/// `mute_button` と同じ大きさ。はみ出した所を二度押しすると、初期値（Off）に戻ってしまう
 const PAD: (f32, f32) = (188.0, 72.0);
 
 /// Muteの状態を見せる板。押す所は、この上にぴったり重ねた `mute_button`
@@ -500,7 +501,7 @@ impl Plate {
 
 impl Piece for Plate {
     fn size(&self) -> (f32, f32) {
-        (PAD.0, PAD.1 + 28.0)
+        PAD
     }
     /// キーボードからは、処理が止まっていてもEnterで切り替わる
     fn key(&mut self, key: Key, _: bool) -> bool {
@@ -531,7 +532,7 @@ impl Piece for Plate {
         if on > 0.0 {
             to.block(Area::of(0.0, 0.0, PAD.0, PAD.1), INK.times(0.35 * on));
         }
-        to.text(&self.state(), at(PAD.0 * 0.5, PAD.1 + 20.0), NAME, if self.on > 0.5 { INK } else { SOFT }, Side::Middle);
+        to.text(&self.state(), at(PAD.0 * 0.5, 63.0), UNIT, if self.on > 0.5 { INK } else { SOFT }, Side::Middle);
     }
     fn says(&self) -> String {
         format!("{} {}", self.knob.name(), self.state())
