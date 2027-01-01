@@ -331,7 +331,7 @@ trait Estimator {
 - 歌唱と楽器での誤検出（6章で不合格）。
 - 急峻にGRが動くときのジッパーノイズの試聴、低域ノッチの広さの試聴。
 - Windows・macOSでの描画の負荷、Apple SiliconでのCPU負荷。
-- Windowsのコード署名とmacOSの公証（試用リリースは署名なし）。
+- Windowsのコード署名（macOS版は、runwayの `mac-notarize` で署名・公証する）。
 - 有料配布の有無、ソースコードのライセンス。
 
 ### 承認後に、実装で変えた点

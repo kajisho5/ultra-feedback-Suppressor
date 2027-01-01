@@ -1,5 +1,5 @@
 # Linuxで各OS用をまとめてビルドし、できたファイルをそのままWindows・macOS・Linuxの実機で検査する。
-# mainに入ったとき、volund.toml の version のリリースがまだなければ作る
+# volund.toml の version のリリースがまだなければ、macOS版をrunwayで署名・公証して検査し、mainに入ったときにリリースを作る
 name: build
 
 on:
@@ -29,10 +29,25 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      new: ${{ steps.version.outputs.new }}
+      rust: ${{ env.RUST }}
+      volund: ${{ env.VOLUND }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: まだ出していないバージョンか
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' volund.toml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -qxF "v$version" <<< "$tags"; then echo "new=false"; else echo "new=true"; fi >> "$GITHUB_OUTPUT"
       - name: Rust
         run: |
           rustup toolchain install "$RUST" --profile minimal --component clippy
@@ -127,47 +142,81 @@ jobs:
           path: build/temper
           if-no-files-found: ignore
 
+  # フォークからのPRには鍵が渡らないので、動かさない
+  sign:
+    needs: build
+    if: needs.build.outputs.new == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+    uses: kajisho5/runway/.github/workflows/mac-notarize.yml@main
+    with:
+      name: ultra-feedback-suppressor
+      version: ${{ needs.build.outputs.version }}
+      build: RUST=${{ needs.build.outputs.rust }} VOLUND=${{ needs.build.outputs.volund }} .github/build-mac.sh
+      products: |
+        build/macos/*.vst3
+        build/macos/*.component
+      readme: build/README.txt
+    secrets: inherit
+
+  check-signed:
+    needs: sign
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ultra-feedback-suppressor-notarized
+      - name: 署名と公証
+        run: |
+          xcrun stapler validate ./*.dmg
+          spctl -a -vv -t open --context context:primary-signature ./*.dmg
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/disk" ./*.dmg
+          ls "$RUNNER_TEMP/disk"
+          [ -s "$RUNNER_TEMP/disk/README.txt" ]
+          for kind in vst3 component; do
+            plugin="$RUNNER_TEMP/disk/Ultra Feedback Suppressor.$kind"
+            codesign --verify --strict --deep --verbose=2 "$plugin"
+            codesign --test-requirement='=notarized' --verify --verbose=2 "$plugin"
+            lipo "$plugin/Contents/MacOS/"* -verify_arch arm64 x86_64
+          done
+      - name: 署名後のAUの検査（auval）
+        run: |
+          plugin="$RUNNER_TEMP/disk/Ultra Feedback Suppressor.component"
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "$plugin" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          read_code() { /usr/libexec/PlistBuddy -c "Print :AudioComponents:0:$1" "$plugin/Contents/Info.plist"; }
+          auval -v "$(read_code type)" "$(read_code subtype)" "$(read_code manufacturer)"
+
   release:
-    needs: check
+    needs: [build, check, check-signed]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: まだ出していないバージョンか
-        id: version
-        run: |
-          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' volund.toml)
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          if gh release view "v$version" --json tagName >/dev/null 2>&1; then echo "new=false"; else echo "new=true"; fi >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
-        if: steps.version.outputs.new == 'true'
         with:
           repository: kajisho5/volund
           ref: ${{ env.VOLUND }}
           path: volund-source
           persist-credentials: false
       - uses: actions/download-artifact@v8
-        if: steps.version.outputs.new == 'true'
         with:
           name: plugins
+      - uses: actions/download-artifact@v8
+        with:
+          name: ultra-feedback-suppressor-notarized
       - name: リリースを作る
-        if: steps.version.outputs.new == 'true'
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           tar xf plugins.tar
-          { cat volund-source/NOTICE volund-source/LICENSE
-            for one in clap/LICENSE vst3/LICENSE.txt geist/OFL.txt; do printf '\n\n==== %s ====\n\n' "$one"; cat "volund-source/third_party/$one"; done
-          } > THIRD-PARTY-NOTICES.txt
-          for os in windows macos; do
-            cp THIRD-PARTY-NOTICES.txt docs/INSTALL.txt "build/$os/"
-            (cd "build/$os" && zip -qry "$GITHUB_WORKSPACE/ultra-feedback-suppressor-$VERSION-$os.zip" . -x '*.clap' -x '*.clap/*')
-          done
-          gh release create "v$VERSION" *.zip --target "$GITHUB_SHA" --prerelease --title "Ultra Feedback Suppressor $VERSION" --notes-file docs/RELEASE.md
+          .github/readme.sh volund-source > build/windows/README.txt
+          (cd build/windows && zip -qry "$GITHUB_WORKSPACE/ultra-feedback-suppressor-$VERSION-windows.zip" . -x '*.clap' -x '*.clap/*')
+          mv "ultra-feedback-suppressor-$VERSION.dmg" "ultra-feedback-suppressor-$VERSION-macos.dmg"
+          gh release create "v$VERSION" ./*-windows.zip ./*-macos.dmg --target "$GITHUB_SHA" --prerelease --title "Ultra Feedback Suppressor $VERSION" --notes-file docs/RELEASE.md

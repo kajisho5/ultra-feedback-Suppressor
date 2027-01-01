@@ -35,4 +35,4 @@
 3. リリースは `volund.toml` の `version` を上げてmainに入れる。CIがWindows・macOSの検査を通したあとに作る。
 4. 正式リリースのときは、`volund temper` のあとに `volund temper --record` を実行し、`tests/states/` をコミットする。
 
-共通ワークフローのうち、署名と公証（runway の `mac-notarize`）は正式リリースのときに使う。ビルドと検査は、volund専用の共通ワークフローがないため `build.yml` に書いてある。
+macOS版の署名と公証は、runway の共通ワークフロー `mac-notarize` を `build.yml` から呼ぶ。鍵はrunwayの `repos.txt` から配られる。ビルドと検査は、volund専用の共通ワークフローがないため `build.yml` に書いてある。

@@ -7,8 +7,6 @@ Windows（64ビット、Windows 10以降）
 macOS（11以降、AppleシリコンとIntel）
   VST3 … 「Ultra Feedback Suppressor.vst3」を /Library/Audio/Plug-Ins/VST3 に置く
   AU   … 「Ultra Feedback Suppressor.component」を /Library/Audio/Plug-Ins/Components に置く
-  この試用バージョンは、Appleの公証を受けていない。macOSが開くのを止めたら、
-  「システム設定」→「プライバシーとセキュリティ」で許可する
 
 置いたあと、DAWやホストでプラグインを再スキャンする。
-使っている部品のライセンスは THIRD-PARTY-NOTICES.txt にある。
+使っている部品のライセンスは、この下にある。
