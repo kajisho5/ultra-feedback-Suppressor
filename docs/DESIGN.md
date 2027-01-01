@@ -465,7 +465,7 @@ v0.3までの試験の部屋は、マイクとスピーカーの特性を129タ�
 | `mark-small.svg`、画面 | 32 px未満 | 棒の幅2、間1。高さは5、10、7、10、5、先は4 |
 | `logo.svg`、`logo-dark.svg` | 製品名との横組み。明るい地用と暗い地用 | `mark.svg` と同じ |
 
-- ソーシャルプレビュー：`docs/design/social-preview.png`（1280×640）。GitHubの設定画面から登録する。スペクトルは架空。
+- ソーシャルプレビュー：`docs/design/social-preview.png`（1280×640）。文字は英語。GitHubの設定画面から登録する。スペクトルは架空。
 
 - 操作：Strength、Mute、Bypass、ハウリング取り、全消去、プリセット。Muteは本番中に押しやすい大きさにする。
 
