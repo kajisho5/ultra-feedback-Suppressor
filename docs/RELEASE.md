@@ -1,3 +1,24 @@
+## English
+
+The fifth trial version. A logo now appears next to the product name on the screen. Sound processing and operation are the same as in v0.4.0.
+
+Changes made in v0.4.0 (if you are updating from v0.3.0 or earlier):
+
+- **Feedback returns less often:** when the same frequency rings again, the notch is held longer: 2, 8, then 32 seconds. With the gain 9 dB above the point where feedback would normally start, the number of stable rooms in a 160-room simulation rose from 95 (v0.3.0) to 136
+- **Voices are thinned less:** low-frequency notches are narrower. The notch at 150 Hz went from about 1.8 octaves wide to about 1.0 octave
+- Existing projects open as they are
+
+Before you use it:
+
+- **For speech microphones.** Singing and instruments still get shallow cuts, and notes held for more than 2 seconds may be cut deeply
+- When running many instances at 96 kHz, set the buffer to 128 samples or more
+- A notch at a frequency that rang repeatedly can remain for up to about 35 seconds after you lower the channel fader
+- **Intended as an insert on microphone channels of the YAMAHA DM3, DM7 and QL1.** Connection steps are in `README.txt` (Japanese)
+- **Not tested:** real consoles, VST Rack, and real feedback with a microphone and loudspeakers. All results come from simulation. Always try it before a show
+- The macOS version is signed and notarized by Apple. The Windows version is not signed
+
+## 日本語
+
 5回目の試用バージョン。画面の製品名の横にロゴを入れた。音の処理と操作は、v0.4.0と同じ。
 
 v0.4.0で変わった点（v0.3.0以前から入れ替えるとき）：
