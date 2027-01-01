@@ -4,7 +4,7 @@
 [plugin]
 id       = "io.github.kajisho5.ultra-feedback-suppressor"
 name     = "Ultra Feedback Suppressor"
-version  = "0.1.0"
+version  = "0.2.0"
 summary  = "ハウリングを検出し、その周波数だけを自動でカットする"
 features = ["equalizer", "restoration"]
 
@@ -41,6 +41,26 @@ name = "Mute"
 help = "出力を止める。もう一度押すと戻る。ハウリングが止まらないときに使う"
 look = "ink"
 
+# リハの間だけ使う。本番中の誤操作を防ぐため、長押しにする
+[[action]]
+id   = "rehearse"
+name = "ハウリング取り"
+help = "長押しで始め、もう一度の長押しで終える。始めたらchフェーダーをゆっくり上げると、鳴った周波数に浅いノッチを最大8本固定する"
+look = "ink"
+hold = true
+
+[[action]]
+id   = "erase"
+name = "全消去"
+help = "長押しで、固定ノッチを全部消す"
+look = "ink"
+hold = true
+
+# 固定ノッチ。周波数とGRを8組。src/rehearse.rs
+[[saved]]
+id    = "fixed"
+count = 16
+
 [[readout]]
 id   = "spectrum"
 name = "Spectrum"
@@ -61,7 +81,7 @@ kind = "output"
 
 [ui]
 theme = "dark"
-size  = [720, 520]
+size  = [720, 604]
 
 [[place]]
 id = "volund.title"
@@ -106,3 +126,23 @@ id    = "mute_button"
 at    = [504, 404]
 width = 94
 scale = 2.0
+
+[[place]]
+own     = "parts::fixed"
+readout = "notches"
+at      = [28, 524]
+
+[[place]]
+own     = "parts::rehearse"
+readout = "notches"
+at      = [504, 486]
+
+[[place]]
+id    = "rehearse"
+at    = [504, 486]
+width = 188
+
+[[place]]
+id    = "erase"
+at    = [504, 544]
+width = 188

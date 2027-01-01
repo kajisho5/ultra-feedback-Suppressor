@@ -2,8 +2,6 @@
 
 use std::f64::consts::PI;
 
-/// 4バンドずつ計算するので4の倍数
-pub const MOST: usize = 140;
 const LOW: usize = 128;
 const STEP: f64 = 737.226;
 /// 中心周波数と、次のバンドまでの間隔（Hz）
