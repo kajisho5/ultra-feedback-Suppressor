@@ -1,5 +1,10 @@
 # Ultra Feedback Suppressor
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo/logo-dark.svg">
+  <img src="docs/logo/logo.svg" width="400" alt="Ultra Feedback Suppressorのロゴ">
+</picture>
+
 ハウリングを検出し、その周波数だけを自動でカットするプラグイン（VST3、AU）。YAMAHA DM3、DM7、QL1などの卓から、パソコンのVST3ホストを通して、マイクのチャンネルにインサートして使う。
 
 ![画面](docs/design/screen.png)

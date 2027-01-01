@@ -4,7 +4,7 @@
 [plugin]
 id       = "io.github.kajisho5.ultra-feedback-suppressor"
 name     = "Ultra Feedback Suppressor"
-version  = "0.4.0"
+version  = "0.4.1"
 summary  = "ハウリングを検出し、その周波数だけを自動でカットする"
 features = ["equalizer", "restoration"]
 
@@ -84,8 +84,12 @@ theme = "dark"
 size  = [720, 604]
 
 [[place]]
+own = "parts::mark"
+at  = [28, 21]
+
+[[place]]
 id = "volund.title"
-at = [28, 18]
+at = [50, 18]
 
 [[place]]
 id = "volund.sounds"

@@ -1,4 +1,4 @@
-//! 画面の部品：縦線のアナライザー、重ねて描くEQカーブ、Strength、Output、Mute（docs/DESIGN.md 7章）
+//! 画面の部品：ロゴ、縦線のアナライザー、重ねて描くEQカーブ、Strength、Output、Mute（docs/DESIGN.md 7章）
 
 use crate::bank::{warp, power};
 use crate::detect::MOST;
@@ -23,6 +23,28 @@ fn x_of(hz: f32) -> f32 {
 }
 fn hz_of(bar: f32) -> f32 {
     20.0 * 1000.0_f32.powf(bar / (BARS - 1) as f32)
+}
+
+// ---- ロゴ
+
+/// ロゴの棒。左端、上端、下端。docs/logo/mark-small.svg と同じ
+const LOGO: [[f32; 3]; 6] = [[0.0, 11.0, 16.0], [3.0, 6.0, 16.0], [6.0, 0.0, 4.0], [6.0, 9.0, 16.0], [9.0, 6.0, 16.0], [12.0, 11.0, 16.0]];
+
+struct Logo;
+
+pub fn mark(_: &[Knob]) -> Box<dyn Piece> {
+    Box::new(Logo)
+}
+
+impl Piece for Logo {
+    fn size(&self) -> (f32, f32) {
+        (14.0, 16.0)
+    }
+    fn draw(&self, to: &mut Sheet) {
+        for [x, top, bottom] in LOGO {
+            to.block(Area { x0: x, y0: top, x1: x + 2.0, y1: bottom }, INK);
+        }
+    }
 }
 
 // ---- アナライザー
