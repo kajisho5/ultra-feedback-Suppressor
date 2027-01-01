@@ -32,4 +32,12 @@ YAMAHA DM3、DM7、QL1で使うとき
   固定ノッチは、ホストのプロジェクトに保存される。「全消去」の長押しで消える。
   実際に短く鳴るので、始める前に周りの人に知らせ、音量を下げた状態から始める。
 
+AIの学習に使った音源（どれも CC BY 4.0、https://creativecommons.org/licenses/by/4.0/ ）
+  音量と長さをそろえ、つなぎ合わせて学習に使った。音源そのものは入っていない
+  Mini LibriSpeech … Vassil Panayotov, Daniel Povey ほか  https://www.openslr.org/31/
+  VocalSet 1.2 … Julia Wilkins, Prem Seetharaman, Alison Wahl, Bryan Pardo  https://zenodo.org/records/1442513
+  NSynth … Google Inc.（Magenta）  https://magenta.tensorflow.org/datasets/nsynth
+  BabySlakh、Slakh2100 … Ethan Manilow, Gordon Wichern, Prem Seetharaman, Jonathan Le Roux
+    https://zenodo.org/records/4603870  https://zenodo.org/records/4599666
+
 使っている部品のライセンスは、この下にある。

@@ -6,6 +6,7 @@ mod bank;
 mod detect;
 mod engine;
 mod fft;
+mod judge;
 mod layout;
 mod parts;
 mod rehearse;
