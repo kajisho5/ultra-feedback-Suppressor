@@ -1,0 +1,94 @@
+# 製品の情報とパラメータ。項目の一覧と決まりは volund docs spec 3 --lang ja
+# plugin.id と maker.code は、公開したら変えない
+
+[plugin]
+id       = "io.github.kajisho5.ultra-feedback-suppressor"
+name     = "Ultra Feedback Suppressor"
+version  = "0.1.0"
+summary  = "ハウリングを検出し、その周波数だけを自動でカットする"
+features = ["equalizer", "restoration"]
+
+[maker]
+name = "kajisho5"
+code = "Kjs5"
+
+[formats]
+build = ["clap", "vst3", "au"]
+
+[audio]
+replay = false # 検出した結果で音が変わるので、計算済みの音を使い回さない
+
+[[param]]
+id      = "strength"
+name    = "Strength"
+help    = "抑制の強さ。下げるほどノッチが浅くなり、0 %でカットしない"
+unit    = "%"
+min     = 0.0
+max     = 100.0
+default = 100.0
+
+[[param]]
+id      = "mute"
+name    = "Mute"
+help    = "出力を止める。ハウリングが止まらないときに使う"
+steps   = ["Off", "On"]
+default = "Off"
+
+[[readout]]
+id   = "spectrum"
+name = "Spectrum"
+kind = "change"
+
+# ノッチの位置とGR。src/telemetry.rs の形で送る
+[[readout]]
+id   = "notches"
+name = "Notches"
+kind = "value"
+min  = -16777216.0
+max  = 16777216.0
+
+[[readout]]
+id   = "out"
+name = "Output"
+kind = "output"
+
+[ui]
+theme = "dark"
+size  = [720, 520]
+
+[[place]]
+id = "volund.title"
+at = [28, 18]
+
+[[place]]
+id = "volund.sounds"
+at = [298, 14]
+
+[[place]]
+id = "volund.bypass"
+at = [600, 14]
+
+[[place]]
+own     = "parts::analyzer"
+readout = "spectrum"
+at      = [0, 48]
+
+[[place]]
+own     = "parts::curve"
+readout = "notches"
+at      = [0, 48]
+
+[[place]]
+own    = "parts::strength"
+params = ["strength"]
+at     = [28, 396]
+
+[[place]]
+own     = "parts::output"
+readout = "out"
+at      = [28, 455]
+
+[[place]]
+own    = "parts::mute"
+params = ["mute"]
+at     = [504, 404]

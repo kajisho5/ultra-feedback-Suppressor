@@ -1,0 +1,36 @@
+# Written by volund. Do not edit it; commit it together with volund.toml
+format = 1
+
+[ids]
+plugin      = "io.github.kajisho5.ultra-feedback-suppressor"
+maker       = "Kjs5"
+vst3        = "d53ea1e109e45f9881456acbf7895575"
+au_type     = "aufx"
+au_subtype  = "W2ST"
+aax_product = "W2ST"
+
+[ids.aax_native]
+mono   = "UWxN"
+stereo = "Emti"
+
+[[param]]
+n     = 1
+id    = "volund.bypass"
+kind  = "step"
+count = 2
+steps = ["Off", "On"]
+
+[[param]]
+n     = 2
+id    = "strength"
+kind  = "range"
+min   = 0.0
+max   = 100.0
+curve = "lin"
+
+[[param]]
+n     = 3
+id    = "mute"
+kind  = "step"
+count = 2
+steps = ["Off", "On"]
