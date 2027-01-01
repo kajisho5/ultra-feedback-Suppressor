@@ -1,6 +1,7 @@
 //! ハウリングの検出と、ノッチの状態遷移（docs/DESIGN.md 4.3、4.4）
 
 use crate::judge::{FACTS, Judge, Past, SPAN};
+use crate::layout::gap_after;
 use crate::shape::{FLOOR_DB, before_strength, strength};
 
 /// 同時に入れられるノッチの数
@@ -50,6 +51,17 @@ const AGAIN: f32 = 2.0;
 const LEAVE: f32 = 100.0;
 /// 戻る途中でも、浅いカットのこの倍数より深ければ、ハウリングの鳴り直しとみなす
 const KEPT: f32 = 1.5;
+
+/// 同じハウリングとみなす、周波数の差（ビン）
+const NEAR: f32 = 1.5;
+/// 鳴り直した周波数は、ホールドを毎回この倍数だけ長くする
+const LONGER: f32 = 4.0;
+/// ホールドの上限（秒）
+const LONGEST: f32 = 32.0;
+/// ノッチを戻し始めてからこの時間のうちに鳴ったら、鳴り直しとみなす（秒）
+const REMEMBER: f32 = 30.0;
+/// 検出器のGRがこれより深くなったら、鳴った回数に数える（dB）
+const DEEP: f32 = -10.0;
 
 /// 50、60 Hzの整数倍か
 fn on_hum(hz: f32) -> bool {
@@ -165,6 +177,16 @@ pub struct Notch {
     doubts: u8,         // 続けて外の音と出た回数
     ask: Option<usize>, // 判定を待っているピークの番号
     past: [f32; SPAN],  // 実際に掛かったGR。古い順
+    proved: bool,        // 判定か、音量の育ち方で、ハウリングと確かめた
+    longer: Option<f32>, // 今回のホールド（秒）。深くカットするまではNone
+}
+
+/// 止めたことのある周波数
+#[derive(Clone, Copy, Debug, Default)]
+struct Rang {
+    hz: f32,
+    hold: f32, // 前回のホールド（秒）
+    left: f32, // 鳴り直しとみなす残り時間（秒）
 }
 
 /// 続いているピーク1つ
@@ -204,6 +226,7 @@ pub struct Detector {
     judge: Judge,
     past: Past,
     shallow: (f32, f32), // Strengthと、浅いカットになる検出器のGR
+    rang: [Rang; MOST],
     full: f32, // 空きノッチがなかったことを知らせる残り時間（秒）
 }
 
@@ -225,6 +248,7 @@ impl Detector {
             judge: Judge::new(),
             past: Past::new(bin_hz, size / 2 + 1),
             shallow: (0.0, FLOOR_DB),
+            rang: [Rang::default(); MOST],
             full: 0.0,
         }
     }
@@ -233,6 +257,7 @@ impl Detector {
         self.notches = Default::default();
         self.tracks.fill(Track::default());
         self.past.clear();
+        self.rang.fill(Rang::default());
         self.full = 0.0;
     }
 
@@ -286,20 +311,31 @@ impl Detector {
             self.full = 0.0;
             return;
         }
+        self.rang.iter_mut().for_each(|rang| rang.left = (rang.left - self.seconds).max(0.0));
         let mut howls = [None; TRACKS];
         for (howl, track) in howls.iter_mut().zip(&self.tracks) {
             *howl = (track.outside.is_none() && self.howling(track)).then_some(track.bin * self.bin_hz);
         }
-        let near = self.bin_hz * 1.5;
+        let near = self.bin_hz * NEAR;
         for notch in &mut self.notches {
+            // 低域のノッチは狭いので、効いている幅の中だけを同じハウリングとみなす
+            let reach = near.min(gap_after(f64::from(notch.hz)) as f32);
             let mut who = None;
             for (j, howl) in howls.iter_mut().enumerate() {
-                if notch.phase != Phase::Idle && howl.is_some_and(|hz| (hz - notch.hz).abs() < near) {
+                if notch.phase != Phase::Idle && howl.is_some_and(|hz| (hz - notch.hz).abs() < reach) {
                     who = Some(j);
                     *howl = None;
                 }
             }
             let sure = sure(notch.hz);
+            if quick || notch.phase == Phase::Release {
+                notch.longer = None;
+            } else if notch.longer.is_some() {
+                // 鳴り直しとみなす時間は、戻し始めてから数える
+                self.rang.iter_mut().filter(|one| one.left > 0.0 && (one.hz - notch.hz).abs() < near).for_each(|one| one.left = REMEMBER);
+            } else if (notch.proved || known(notch.hz)) && notch.verdict == Verdict::Howl && notch.gr_db < DEEP {
+                notch.longer = Some(again(&mut self.rang, notch.hz, near, tuning.hold));
+            }
             notch.go(who.is_some(), sure, shallow, self.seconds, &tuning);
             if let (Some(j), false) = (who, sure) {
                 notch.test(&mut self.tracks[j], self.seconds);
@@ -309,13 +345,15 @@ impl Detector {
         self.full = (self.full - self.seconds).max(0.0);
         for (hz, track) in howls.into_iter().zip(&self.tracks) {
             let Some(hz) = hz.filter(|hz| !(on_hum(*hz) && track.level < HUM_LOUD && track.level < track.first + HUM_GROWN)) else { continue };
-            // 空きがなければ、いちばん戻りかけているノッチを使い回す
-            let Some(free) = self.notches.iter_mut().filter(|n| matches!(n.phase, Phase::Idle | Phase::Release)).max_by(|a, b| a.gr_db.total_cmp(&b.gr_db)) else {
+            // 空きがなければ、いちばん戻りかけているノッチか、止まってからいちばん長いノッチを使い回す
+            let idle = self.notches.iter().enumerate().filter(|(_, n)| matches!(n.phase, Phase::Idle | Phase::Release)).max_by(|a, b| a.1.gr_db.total_cmp(&b.1.gr_db));
+            let calm = || self.notches.iter().enumerate().filter(|(_, n)| n.phase == Phase::Hold && n.waited >= tuning.hold).max_by(|a, b| a.1.waited.total_cmp(&b.1.waited));
+            let Some(free) = idle.or_else(calm).map(|(i, _)| i) else {
                 self.full = FULL;
                 break;
             };
-            *free = Notch { hz, ..Notch::default() };
-            free.go(true, sure(hz), shallow, self.seconds, &tuning);
+            self.notches[free] = Notch { hz, ..Notch::default() };
+            self.notches[free].go(true, sure(hz), shallow, self.seconds, &tuning);
         }
     }
 
@@ -335,6 +373,11 @@ impl Detector {
         let score = self.judge.score(&self.past.patch(track.bin, &notch.past), &facts);
         notch.wait = EVERY;
         notch.hear(score, self.shallow.1, track);
+        if notch.verdict == Verdict::Outside {
+            // 歌や楽器だったので、次に鳴っても長くは保たない
+            let (hz, near) = (notch.hz, self.bin_hz * NEAR);
+            self.rang.iter_mut().filter(|one| (one.hz - hz).abs() < near).for_each(|one| one.left = 0.0);
+        }
     }
 
     /// 外の音とみなしたピークが、育つか大きくなったらもう一度調べ、鳴り続けたらハウリングとして扱う
@@ -429,6 +472,15 @@ impl Detector {
     }
 }
 
+/// `hz` が鳴ったことを控え、今回のホールド（秒）を返す。鳴り直しなら、前回より長くする
+fn again(rang: &mut [Rang; MOST], hz: f32, near: f32, hold: f32) -> f32 {
+    let known = rang.iter().position(|one| one.left > 0.0 && (one.hz - hz).abs() < near);
+    let hold = known.map_or(hold, |i| (rang[i].hold * LONGER).min(LONGEST));
+    let oldest = (0..MOST).min_by(|a, b| rang[*a].left.total_cmp(&rang[*b].left)).unwrap_or(0);
+    rang[known.unwrap_or(oldest)] = Rang { hz, hold, left: REMEMBER };
+    hold
+}
+
 impl Notch {
     /// 鳴っているか。戻る途中で鳴り直したときも数えられるように、リリース中は鳴っていないとみなす
     pub fn rings(&self) -> bool {
@@ -439,6 +491,7 @@ impl Notch {
     fn hear(&mut self, score: f32, shallow: f32, track: &mut Track) {
         self.doubts = if score < OUTSIDE { self.doubts.saturating_add(1) } else { 0 };
         if score > HOWL || track.endless {
+            self.proved |= score > HOWL;
             self.believe();
         } else if self.verdict == Verdict::Howl && self.doubts >= DOUBTS && self.gr_db < 2.0 * shallow && track.level <= LOUD {
             self.leave(track);
@@ -452,7 +505,7 @@ impl Notch {
 
     fn leave(&mut self, track: &mut Track) {
         self.verdict = Verdict::Outside;
-        self.limit = false;
+        (self.limit, self.proved) = (false, false);
         (track.outside, track.since) = (Some(track.level), 0.0);
     }
 
@@ -471,7 +524,9 @@ impl Notch {
         if self.verdict != Verdict::Trying {
             return;
         }
-        if track.level > self.begun + GROWN || track.level > LOUD || track.endless {
+        let grown = track.level > self.begun + GROWN || track.level > LOUD;
+        if grown || track.endless {
+            self.proved |= grown;
             self.believe();
         } else if self.tried > TRIAL {
             self.leave(track);
@@ -481,7 +536,7 @@ impl Notch {
     /// `sure` は判定せずにカットするか。`shallow` は判定が出るまでの下限
     fn go(&mut self, howling: bool, sure: bool, shallow: f32, seconds: f32, t: &Tuning) {
         let outside = self.verdict == Verdict::Outside;
-        let (hold, release) = if outside { (0.0, LEAVE) } else { (t.hold, t.release) };
+        let (hold, release) = if outside { (0.0, LEAVE) } else { (self.longer.unwrap_or(t.hold), t.release) };
         if howling && self.phase == Phase::Release {
             // 戻る途中で、また条件が成り立った
             self.verdict = if !outside && self.gr_db < KEPT * shallow { Verdict::Howl } else { Verdict::Trying };

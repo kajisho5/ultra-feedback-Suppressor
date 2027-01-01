@@ -2,10 +2,11 @@
 
 use std::f64::consts::PI;
 
-const LOW: usize = 128;
+/// これより上は、等間隔のバンドを並べる（Hz）
+const EVEN: f64 = 15600.0;
 const STEP: f64 = 737.226;
 /// 中心周波数と、次のバンドまでの間隔（Hz）
-const GAPS: [(f64, f64); 5] = [(28.09, 28.5), (1000.0, 45.0), (3200.0, 84.0), (5119.0, 132.0), (15622.52, 368.61)];
+const GAPS: [(f64, f64); 5] = [(28.09, 14.0), (1000.0, 45.0), (3200.0, 84.0), (5119.0, 132.0), (15622.52, 368.61)];
 /// 間隔に対するベルの帯域幅
 const WIDTH: f64 = 1.6;
 
@@ -17,7 +18,8 @@ pub struct Layout {
     pub gap: Vec<f32>,
 }
 
-fn gap_after(hz: f64) -> f64 {
+/// `hz` でのバンドの間隔（Hz）。ノッチは、中心からこの距離で深さが半分になる
+pub fn gap_after(hz: f64) -> f64 {
     let i = GAPS.windows(2).position(|w| hz < w[1].0).unwrap_or(GAPS.len() - 2);
     let ((a, x), (b, y)) = (GAPS[i], GAPS[i + 1]);
     x + (y - x) * ((hz - a) / (b - a)).clamp(0.0, 1.0)
@@ -29,7 +31,7 @@ impl Layout {
         let mut hz = vec![GAPS[0].0];
         loop {
             let last = hz[hz.len() - 1];
-            let next = last + if hz.len() < LOW { gap_after(last) } else { STEP };
+            let next = last + if last < EVEN { gap_after(last) } else { STEP };
             if next >= top {
                 break;
             }
