@@ -501,7 +501,7 @@ v0.3までの試験の部屋は、マイクとスピーカーの特性を129タ�
 ## 9. フォルダ構成
 
 ```text
-├── AGENTS.md  CLAUDE.md  README.md
+├── AGENTS.md  CLAUDE.md  README.md  README.ja.md
 ├── volund.toml  Cargo.toml
 ├── src/   lib.rs  engine.rs  layout.rs  fft.rs  detect.rs  shape.rs  solve.rs  bank.rs
 │          judge.rs  judge.bin  rehearse.rs  telemetry.rs  parts.rs  tests.rs

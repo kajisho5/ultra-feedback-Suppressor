@@ -1,5 +1,3 @@
-## English
-
 The fifth trial version. A logo now appears next to the product name on the screen. Sound processing and operation are the same as in v0.4.0.
 
 Changes made in v0.4.0 (if you are updating from v0.3.0 or earlier):
@@ -13,11 +11,12 @@ Before you use it:
 - **For speech microphones.** Singing and instruments still get shallow cuts, and notes held for more than 2 seconds may be cut deeply
 - When running many instances at 96 kHz, set the buffer to 128 samples or more
 - A notch at a frequency that rang repeatedly can remain for up to about 35 seconds after you lower the channel fader
-- **Intended as an insert on microphone channels of the YAMAHA DM3, DM7 and QL1.** Connection steps are in `README.txt` (Japanese)
+- **Intended as an insert on microphone channels of the YAMAHA DM3, DM7 and QL1.** Connection steps are in `README.txt`
 - **Not tested:** real consoles, VST Rack, and real feedback with a microphone and loudspeakers. All results come from simulation. Always try it before a show
 - The macOS version is signed and notarized by Apple. The Windows version is not signed
 
-## 日本語
+<details>
+<summary>日本語</summary>
 
 5回目の試用バージョン。画面の製品名の横にロゴを入れた。音の処理と操作は、v0.4.0と同じ。
 
@@ -35,3 +34,5 @@ v0.4.0で変わった点（v0.3.0以前から入れ替えるとき）：
 - **YAMAHA DM3、DM7、QL1の、マイクのチャンネルへのインサートを想定。** つなぎ方は `README.txt`
 - **未確認：** 卓の実機、VST Rack、マイク・スピーカーでの実際のハウリング。効果はすべてシミュレーションで確かめた。本番の前に必ず試すこと
 - macOS版は、Appleの署名と公証を済ませてある。Windows版は署名していない
+
+</details>
