@@ -1,8 +1,9 @@
-//! 画面の部品：ロゴ、縦線のアナライザー、重ねて描くEQカーブ、Strength、Output、Mute（docs/DESIGN.md 7章）
+//! 画面の部品：ロゴ、縦線のアナライザー、重ねて描くEQカーブ、Strength、Output、Mute、言語の切り替え（docs/DESIGN.md 7章）
 
 use crate::bank::{warp, power};
 use crate::detect::MOST;
 use crate::fft::{Fft, hann, pair_power};
+use crate::language::{self, Seen, pick};
 use crate::layout::Layout;
 use crate::rehearse::{FIXED, Fixed, Stage};
 use crate::shape::spread;
@@ -228,10 +229,11 @@ struct Curve {
     seen: Vec<f32>, // 描いているベルの深さ
     line: Vec<f32>, // 描く点ごとのdB
     warps: Vec<f64>, // 描く点ごとの、周波数の座標
+    words: Seen,
 }
 
 pub fn curve(_: &[Knob]) -> Box<dyn Piece> {
-    Box::new(Curve { rate: 0.0, tools: None, notches: Default::default(), full: false, fixed: Default::default(), stage: Stage::Idle, last: f32::NAN, quiet: 0.0, seen: Vec::new(), line: vec![0.0; POINTS], warps: Vec::new() })
+    Box::new(Curve { rate: 0.0, tools: None, notches: Default::default(), full: false, fixed: Default::default(), stage: Stage::Idle, last: f32::NAN, quiet: 0.0, seen: Vec::new(), line: vec![0.0; POINTS], warps: Vec::new(), words: Seen::default() })
 }
 
 impl Curve {
@@ -251,12 +253,19 @@ impl Curve {
     }
     fn status(&self) -> String {
         match (self.limit(), self.shown().count()) {
-            (Some(notch), _) => format!("{} がGR上限に到達　chフェーダーを下げてください", name(notch.hz)),
-            (None, _) if self.crowded() => format!("ノッチ{MOST}か所をすべて使用中　chフェーダーを下げてください"),
-            (None, _) if self.stage == Stage::Done => format!("固定ノッチ{}本が入りました　chフェーダーを6 dB下げてください", self.fixed.iter().filter(|fixed| fixed.gr_db < 0.0).count()),
-            (None, _) if self.stage == Stage::Running => "ハウリング取り中　chフェーダーをゆっくり上げてください".into(),
-            (None, 0) => "ハウリング未検出".into(),
-            (None, count) => format!("{count} か所を抑制中"),
+            (Some(notch), _) => {
+                let hz = name(notch.hz);
+                pick(format!("{hz} at GR limit.  Lower the ch fader"), format!("{hz} がGR上限に到達　chフェーダーを下げてください"))
+            }
+            (None, _) if self.crowded() => pick(format!("All {MOST} notches in use.  Lower the ch fader"), format!("ノッチ{MOST}か所をすべて使用中　chフェーダーを下げてください")),
+            (None, _) if self.stage == Stage::Done => {
+                let count = self.fixed.iter().filter(|fixed| fixed.gr_db < 0.0).count();
+                let many = if count == 1 { "" } else { "es" };
+                pick(format!("{count} fixed notch{many} set.  Lower the ch fader by 6 dB"), format!("固定ノッチ{count}本が入りました　chフェーダーを6 dB下げてください"))
+            }
+            (None, _) if self.stage == Stage::Running => pick("Ringing out.  Raise the ch fader slowly", "ハウリング取り中　chフェーダーをゆっくり上げてください").into(),
+            (None, 0) => pick("No feedback detected", "ハウリング未検出").into(),
+            (None, count) => pick(format!("Suppressing {count} {}", if count == 1 { "frequency" } else { "frequencies" }), format!("{count} か所を抑制中")),
         }
     }
 }
@@ -300,11 +309,12 @@ impl Piece for Curve {
     }
 
     fn step(&mut self, seconds: f32) -> bool {
+        let turned = self.words.turned();
         self.quiet += seconds;
         if self.quiet > STALE {
             (self.notches, self.full, self.fixed, self.stage) = Default::default();
         }
-        let Some((layout, solver)) = &mut self.tools else { return false };
+        let Some((layout, solver)) = &mut self.tools else { return turned };
         let mut goal = vec![0.0; layout.len()];
         for notch in self.notches.iter().filter(|notch| notch.gr_db < 0.0) {
             spread(layout, notch.hz, notch.gr_db, &mut goal);
@@ -332,7 +342,7 @@ impl Piece for Curve {
             }
             self.line.iter_mut().zip(all).for_each(|(db, all)| *db = (10.0 * all.log10()) as f32);
         }
-        moving || self.quiet <= STALE
+        moving || turned || self.quiet <= STALE
     }
 
     fn draw(&self, to: &mut Sheet) {
@@ -341,7 +351,7 @@ impl Piece for Curve {
             0 if self.stage == Stage::Idle => SOFT,
             _ => INK,
         };
-        to.fitted(&self.status(), at(PLOT.x0, 18.0), NAME, tone, Side::Left, PLOT.x1 - PLOT.x0);
+        to.fitted(&self.status(), at(PLOT.x0, 18.0), NAME, tone, Side::Left, PLOT.x1 - PLOT.x0 - TONGUES.0 - 16.0);
         for db in [0.0, -10.0, -20.0, -30.0] {
             to.text(&minus(db), at(PLOT.x1 + 6.0, y_of(db) + 4.0), MARKS, FAINT, Side::Left);
         }
@@ -379,6 +389,53 @@ impl Piece for Curve {
 fn minus(db: f32) -> String {
     let whole = db.abs().round();
     if whole == 0.0 { "0".into() } else { format!("−{whole}") }
+}
+
+// ---- 言語の切り替え
+
+/// 押せる範囲。右端をグラフにそろえる
+const TONGUES: (f32, f32) = (96.0, 22.0);
+/// 「/」の位置。左を押すと英語、右を押すと日本語になる
+const SLASH: f32 = TONGUES.0 - 44.0;
+
+#[derive(Default)]
+struct Tongues {
+    words: Seen,
+}
+
+pub fn language(_: &[Knob]) -> Box<dyn Piece> {
+    language::recall();
+    Box::new(Tongues::default())
+}
+
+impl Piece for Tongues {
+    fn size(&self) -> (f32, f32) {
+        TONGUES
+    }
+    fn grabs(&self, _: Point) -> bool {
+        true
+    }
+    /// 押した所で離したときに切り替わる
+    fn touch(&mut self, touch: &Touch) {
+        let side = |p: Point| Area::of(0.0, 0.0, TONGUES.0, TONGUES.1).has(p).then_some(p.x > SLASH);
+        if let (Phase::Up, Some(japanese)) = (touch.phase, side(touch.at))
+            && side(touch.from) == Some(japanese)
+            && japanese != language::is_japanese()
+        {
+            language::choose(japanese);
+        }
+    }
+    fn step(&mut self, _: f32) -> bool {
+        self.words.turned()
+    }
+    fn draw(&self, to: &mut Sheet) {
+        to.text("English", at(SLASH - 8.0, 16.0), UNIT, pick(INK, FAINT), Side::Right);
+        to.text("/", at(SLASH, 16.0), UNIT, FAINT, Side::Middle);
+        to.text("日本語", at(TONGUES.0, 16.0), UNIT, pick(FAINT, INK), Side::Right);
+    }
+    fn says(&self) -> String {
+        pick("Language: English", "言語：日本語").into()
+    }
 }
 
 // ---- Strength
@@ -526,16 +583,17 @@ struct Plate {
     on: f32,
     quiet: f32, // 処理が止まってからの時間（秒）
     seen: Spring,
+    words: Seen,
 }
 
 pub fn mute(knobs: &[Knob]) -> Box<dyn Piece> {
-    Box::new(Plate { knob: knobs[0], on: 0.0, quiet: 0.0, seen: Spring::new(0.0) })
+    Box::new(Plate { knob: knobs[0], on: 0.0, quiet: 0.0, seen: Spring::new(0.0), words: Seen::default() })
 }
 
 impl Plate {
     /// 処理が止まっている間はボタンがすぐに効かないので、そのことも書く
     fn state(&self) -> String {
-        format!("{}{}", self.knob.text(self.on), if self.quiet > STALE { "　処理停止中" } else { "" })
+        format!("{}{}", self.knob.text(self.on), if self.quiet > STALE { pick("  Not processing", "　処理停止中") } else { "" })
     }
 }
 
@@ -565,7 +623,7 @@ impl Piece for Plate {
     fn step(&mut self, seconds: f32) -> bool {
         let running = self.quiet <= STALE;
         self.quiet += seconds;
-        self.seen.go(self.on, 0.02, 0.002, seconds) || running
+        self.seen.go(self.on, 0.02, 0.002, seconds) | self.words.turned() | running
     }
     fn draw(&self, to: &mut Sheet) {
         let on = self.seen.at.clamp(0.0, 1.0);
@@ -586,6 +644,7 @@ impl Piece for Plate {
 struct List {
     fixed: [Fixed; FIXED],
     fresh: bool, // まだ描いていない変化がある
+    words: Seen,
 }
 
 pub fn fixed(_: &[Knob]) -> Box<dyn Piece> {
@@ -616,10 +675,10 @@ impl Piece for List {
         }
     }
     fn step(&mut self, _: f32) -> bool {
-        std::mem::take(&mut self.fresh)
+        std::mem::take(&mut self.fresh) | self.words.turned()
     }
     fn draw(&self, to: &mut Sheet) {
-        to.text("固定ノッチ", at(0.0, 16.0), NAME, INK, Side::Left);
+        to.text(pick("Fixed Notches", "固定ノッチ"), at(0.0, 16.0), NAME, INK, Side::Left);
         to.text(&format!("{} / {FIXED}", self.used().count()), at(ROW, 16.0), NAME, INK, Side::Right);
         let mut sorted: Vec<&Fixed> = self.used().collect();
         sorted.sort_by(|a, b| a.hz.total_cmp(&b.hz));
@@ -636,7 +695,7 @@ impl Piece for List {
     }
     fn says(&self) -> String {
         let all: Vec<String> = self.used().map(|fixed| format!("{} {} dB", name(fixed.hz), minus(fixed.gr_db))).collect();
-        format!("固定ノッチ {}本 {}", all.len(), all.join("、"))
+        pick(format!("Fixed Notches {}: {}", all.len(), all.join(", ")), format!("固定ノッチ {}本 {}", all.len(), all.join("、")))
     }
 }
 
@@ -647,18 +706,19 @@ const KEY: (f32, f32) = (188.0, 36.0);
 struct Board {
     running: bool,
     quiet: f32, // 処理が止まってからの時間（秒）
+    words: Seen,
 }
 
 pub fn rehearse(_: &[Knob]) -> Box<dyn Piece> {
-    Box::new(Board { running: false, quiet: 0.0 })
+    Box::new(Board { running: false, quiet: 0.0, words: Seen::default() })
 }
 
 impl Board {
     fn state(&self) -> &'static str {
         match (self.quiet > STALE, self.running) {
-            (true, _) => "処理停止中",
-            (_, true) => "実行中　長押しで終了",
-            _ => "長押しで開始",
+            (true, _) => pick("Not processing", "処理停止中"),
+            (_, true) => pick("Running.  Hold to stop", "実行中　長押しで終了"),
+            _ => pick("Hold to start", "ハウリング取り　長押しで開始"),
         }
     }
 }
@@ -678,16 +738,16 @@ impl Piece for Board {
     fn step(&mut self, seconds: f32) -> bool {
         let live = self.quiet <= STALE;
         self.quiet += seconds;
-        live
+        self.words.turned() | live
     }
     fn draw(&self, to: &mut Sheet) {
         if self.running {
             to.block(Area::of(0.0, 0.0, KEY.0, KEY.1), INK.times(0.35));
         }
         to.text(self.state(), at(KEY.0 * 0.5, 50.0), UNIT, if self.running { INK } else { SOFT }, Side::Middle);
-        to.text("長押しで固定ノッチを消す", at(KEY.0 * 0.5, 108.0), UNIT, SOFT, Side::Middle);
+        to.text(pick("Hold to clear fixed notches", "長押しで固定ノッチを消す"), at(KEY.0 * 0.5, 108.0), UNIT, SOFT, Side::Middle);
     }
     fn says(&self) -> String {
-        format!("ハウリング取り {}", self.state())
+        format!("Ring Out {}", self.state())
     }
 }

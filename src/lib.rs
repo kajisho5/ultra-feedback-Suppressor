@@ -7,6 +7,7 @@ mod detect;
 mod engine;
 mod fft;
 mod judge;
+mod language;
 mod layout;
 mod parts;
 mod rehearse;
