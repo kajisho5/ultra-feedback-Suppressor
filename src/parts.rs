@@ -259,7 +259,7 @@ impl Piece for Curve {
                 self.quiet = 0.0;
                 match Word::unpack(*word) {
                     Word::Notch(slot, notch) => self.notches[slot] = notch,
-                    Word::State { full, .. } => self.full = full,
+                    Word::Full(full) => self.full = full,
                 }
             }
         }
@@ -476,47 +476,64 @@ impl Piece for Meter {
 
 // ---- Mute
 
-const PAD: (f32, f32) = (188.0, 100.0);
+/// `mute_button` と同じ大きさ
+const PAD: (f32, f32) = (188.0, 72.0);
 
-/// Muteの状態を見せる板。押す所は、この上に重ねた `mute_button`
+/// Muteの状態を見せる板。押す所は、この上にぴったり重ねた `mute_button`
 struct Plate {
-    on: bool,
-    quiet: f32, // 値が届かなくなってからの時間（秒）
+    knob: Knob,
+    on: f32,
+    quiet: f32, // 処理が止まってからの時間（秒）
     seen: Spring,
 }
 
-pub fn mute(_: &[Knob]) -> Box<dyn Piece> {
-    Box::new(Plate { on: false, quiet: 0.0, seen: Spring::new(0.0) })
+pub fn mute(knobs: &[Knob]) -> Box<dyn Piece> {
+    Box::new(Plate { knob: knobs[0], on: 0.0, quiet: 0.0, seen: Spring::new(0.0) })
+}
+
+impl Plate {
+    /// 処理が止まっている間はボタンがすぐに効かないので、そのことも書く
+    fn state(&self) -> String {
+        format!("{}{}", self.knob.text(self.on), if self.quiet > STALE { "　処理停止中" } else { "" })
+    }
 }
 
 impl Piece for Plate {
     fn size(&self) -> (f32, f32) {
-        PAD
+        (PAD.0, PAD.1 + 28.0)
+    }
+    /// キーボードからは、処理が止まっていてもEnterで切り替わる
+    fn key(&mut self, key: Key, _: bool) -> bool {
+        let enter = key == Key::Enter;
+        if enter {
+            self.on = 1.0 - self.on;
+        }
+        enter
+    }
+    fn set(&mut self, values: &[f32]) {
+        self.on = values[0].round();
+    }
+    fn values(&self) -> &[f32] {
+        std::slice::from_ref(&self.on)
     }
     fn hear(&mut self, sound: &Sound) {
-        for word in sound.left.iter().filter(|word| !word.is_nan()) {
-            if let Word::State { muted, .. } = Word::unpack(*word) {
-                (self.on, self.quiet) = (muted, 0.0);
-            }
+        if sound.left.iter().any(|word| !word.is_nan()) {
+            self.quiet = 0.0;
         }
     }
     fn step(&mut self, seconds: f32) -> bool {
+        let running = self.quiet <= STALE;
         self.quiet += seconds;
-        if self.quiet > STALE {
-            self.on = false;
-        }
-        self.seen.go(f32::from(u8::from(self.on)), 0.02, 0.002, seconds) || self.quiet <= STALE
+        self.seen.go(self.on, 0.02, 0.002, seconds) || running
     }
     fn draw(&self, to: &mut Sheet) {
-        let area = Area::of(0.0, 0.0, PAD.0, PAD.1);
         let on = self.seen.at.clamp(0.0, 1.0);
         if on > 0.0 {
-            to.block(area, INK.times(0.28 * on));
+            to.block(Area::of(0.0, 0.0, PAD.0, PAD.1), INK.times(0.35 * on));
         }
-        to.frame(area, if self.on { 3.0 } else { THIN }, if self.on { INK } else { FAINT });
-        to.text(if self.on { "On" } else { "Off" }, at(PAD.0 * 0.5, 84.0), NAME, if self.on { INK } else { SOFT }, Side::Middle);
+        to.text(&self.state(), at(PAD.0 * 0.5, PAD.1 + 20.0), NAME, if self.on > 0.5 { INK } else { SOFT }, Side::Middle);
     }
     fn says(&self) -> String {
-        format!("Mute {}", if self.on { "On" } else { "Off" })
+        format!("{} {}", self.knob.name(), self.state())
     }
 }

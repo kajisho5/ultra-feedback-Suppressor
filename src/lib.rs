@@ -58,7 +58,7 @@ impl Effect for Suppressor {
                 active: notch.gr_db <= telemetry::ACTIVE,
                 limit: notch.limit,
             }),
-            None => telemetry::Word::State { full: engine.full(), muted: self.goal == 0.0 },
+            None => telemetry::Word::Full(engine.full()),
         };
         cx.show(&p.notches, word.pack());
         self.slot = (self.slot + 1) % telemetry::WORDS;

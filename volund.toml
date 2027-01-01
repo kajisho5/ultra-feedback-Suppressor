@@ -62,7 +62,6 @@ kind = "output"
 [ui]
 theme = "dark"
 size  = [720, 520]
-hidden = ["mute"] # mute_button から動かす
 
 [[place]]
 id = "volund.title"
@@ -98,11 +97,12 @@ at      = [28, 455]
 
 [[place]]
 own     = "parts::mute"
+params  = ["mute"]
 readout = "notches"
 at      = [504, 404]
 
 [[place]]
 id    = "mute_button"
-at    = [512, 412]
-width = 100
-scale = 1.7
+at    = [504, 404]
+width = 94
+scale = 2.0

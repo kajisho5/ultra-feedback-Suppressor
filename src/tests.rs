@@ -133,9 +133,8 @@ fn telemetry_survives_the_trip() {
             assert!((notch.hz / hz - 1.0).abs() < 0.001);
         }
     }
-    for (full, muted) in [(false, false), (false, true), (true, false), (true, true)] {
-        let word = Word::State { full, muted };
-        assert_eq!(Word::unpack(word.pack()), word);
+    for full in [false, true] {
+        assert_eq!(Word::unpack(Word::Full(full).pack()), Word::Full(full));
     }
 }
 
@@ -146,7 +145,7 @@ fn status(piece: &mut dyn volund::draw::Piece, rate: f32, count: usize, gr_db: f
     let words: Vec<f32> = (0..WORDS).map(|slot| {
         let on = slot < count;
         let notch = Notch { hz: 500.0 + 300.0 * slot as f32, gr_db: if on { gr_db } else { 0.0 }, active: on, limit: on && limit };
-        if slot < WORDS - 1 { Word::Notch(slot, notch).pack() } else { Word::State { full, muted: false }.pack() }
+        if slot < WORDS - 1 { Word::Notch(slot, notch).pack() } else { Word::Full(full).pack() }
     }).collect();
     piece.hear(&volund::draw::Sound { left: &words, right: &words, rate: rate / CELL as f32 });
     piece.step(0.016);
