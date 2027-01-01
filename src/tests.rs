@@ -3,10 +3,11 @@
 use crate::bank::{Bank, CELL, bell_db};
 use crate::detect::{Event, Phase, next};
 use crate::engine::Engine;
+use crate::judge::{FACTS, Judge, SPAN};
 use crate::fft::Fft;
 use crate::layout::Layout;
 use crate::rehearse::{Fixed, Kept, Rehearsal, Stage};
-use crate::shape::{FLOOR_DB, strength};
+use crate::shape::{FLOOR_DB, before_strength, strength};
 use crate::solve::Solver;
 use crate::telemetry::{Notch, Word};
 use std::f32::consts::TAU;
@@ -271,19 +272,85 @@ fn leaves_mains_hum_alone() {
     }
 }
 
+/// 1つの周波数だけのループ。カットが効けば弱まり、効かなければ育つ
+struct Howl {
+    hz: f32,
+    /// ループが1周する間に育つ量（dB）
+    gain: f32,
+    /// 今のレベル（dBFS）
+    level: f32,
+    /// 今掛かっているGR（dB）
+    cut: f32,
+    at: usize,
+}
+
+impl Howl {
+    fn new(hz: f32, gain: f32) -> Self {
+        Howl { hz, gain, level: -75.0, cut: 0.0, at: 0 }
+    }
+
+    /// 64サンプル進める。1周は10 ms。左右に `sides` 倍した音を入れ、出てきた音を返す
+    fn step<const C: usize>(&mut self, engine: &mut Engine, sides: [f32; C]) -> [[f32; 64]; C] {
+        self.run(engine, sides, 100.0, |_| 0.0)
+    }
+
+    /// Strengthを `amount` %にし、`other` の音も重ねて進める。重なっている間は、直前に測ったGRが続くとみなす
+    fn run<const C: usize>(&mut self, engine: &mut Engine, sides: [f32; C], amount: f32, other: impl Fn(usize) -> f32) -> [[f32; 64]; C] {
+        let loud = 10.0_f32.powf(self.level / 20.0);
+        let wave: [f32; 64] = std::array::from_fn(|k| loud * (TAU * self.hz * ((self.at + k) % 48000) as f32 / 48000.0).sin());
+        let mut cells = sides.map(|side| std::array::from_fn(|k| wave[k] * side + other(self.at + k)));
+        engine.process(&mut cells.each_mut().map(|cell| &mut cell[..]), amount, false);
+        let power = |x: &[f32]| x.iter().map(|x| x * x).sum::<f32>() + 1.0e-20;
+        if (self.at..self.at + 64).all(|at| other(at) == 0.0) {
+            self.cut = 10.0 * (power(&cells[0]) / power(&wave)).log10();
+        }
+        self.level = (self.level + (self.gain + self.cut) * 64.0 / 480.0).clamp(-75.0, -12.0);
+        self.at += 64;
+        cells
+    }
+}
+
 /// ハムの倍音と同じ周波数でも、育っていくハウリングは捕まえる
 #[test]
 fn catches_a_howl_on_a_hum_frequency() {
     for hz in [120.0, 150.0, 300.0] {
-        let mut engine = Engine::new(48000.0);
-        for i in 0..1500 {
-            let mut cell: Vec<f32> = (0..64).map(|k| {
-                let n = (i * 64 + k) as f32;
-                10.0_f32.powf((60.0 * n / 48000.0 - 70.0).min(-12.0) / 20.0) * (TAU * hz * (n % 48000.0) / 48000.0).sin()
-            }).collect();
-            engine.process(&mut [&mut cell], 100.0, false);
+        for gain in [0.6, 3.0, 9.0] {
+            let (mut engine, mut howl, mut top) = (Engine::new(48000.0), Howl::new(hz, gain), -75.0_f32);
+            for _ in 0..2250 {
+                howl.step(&mut engine, [1.0]);
+                top = top.max(howl.level);
+            }
+            assert!(top > -60.0 && howl.level < -50.0, "{hz} Hz {gain} dB：最大{top}、3秒後{}", howl.level);
         }
-        assert_eq!(deepest(&engine), FLOOR_DB, "{hz} Hz");
+    }
+}
+
+/// 無音を `cells` × 64サンプル流す
+fn silence(engine: &mut Engine, cells: usize, muted: bool) -> f32 {
+    for _ in 0..cells {
+        engine.process(&mut [&mut [0.0; 64]], 100.0, muted);
+    }
+    deepest(engine)
+}
+
+/// 止まらないハウリングで、ノッチをいちばん深くする
+fn endless(engine: &mut Engine) {
+    let mut howl = Howl::new(2500.0, 60.0);
+    for _ in 0..3000 {
+        howl.step(engine, [1.0]);
+    }
+    assert_eq!(deepest(engine), FLOOR_DB);
+}
+
+/// 頭打ちになったハウリングは、浅いカットでは下がらないが、鳴り続ければ止める
+#[test]
+fn stops_a_howl_that_is_already_loud() {
+    for gain in [3.0, 9.0, 20.0] {
+        let (mut engine, mut howl) = (Engine::new(48000.0), Howl { level: -12.0, ..Howl::new(1000.0, gain) });
+        for _ in 0..2250 {
+            howl.step(&mut engine, [1.0]);
+        }
+        assert!(howl.level < -50.0, "{gain} dB：{}", howl.level);
     }
 }
 
@@ -291,52 +358,47 @@ fn catches_a_howl_on_a_hum_frequency() {
 #[test]
 fn keeps_notches_while_muted() {
     let mut engine = Engine::new(48000.0);
-    let mut run = |cells: usize, loud: f32, muted: bool| {
-        for i in 0..cells {
-            let mut cell: Vec<f32> = (0..64).map(|k| loud * (TAU * 2500.0 * ((i * 64 + k) % 48000) as f32 / 48000.0).sin()).collect();
-            engine.process(&mut [&mut cell], 100.0, muted);
-        }
-        deepest(&engine)
-    };
-    assert_eq!(run(750, 0.2, false), FLOOR_DB);
-    assert_eq!(run(7500, 0.0, true), FLOOR_DB);
-    assert_eq!(run(4500, 0.0, false), 0.0);
+    endless(&mut engine);
+    assert_eq!(silence(&mut engine, 7500, true), FLOOR_DB);
+    assert_eq!(silence(&mut engine, 4500, false), 0.0);
     // Mute中の持続音は、ループが切れているのでハウリングではない
-    assert_eq!(run(1500, 0.2, true), 0.0);
+    for i in 0..1500 {
+        let mut cell: [f32; 64] = std::array::from_fn(|k| 0.2 * (TAU * 2500.0 * ((i * 64 + k) % 48000) as f32 / 48000.0).sin());
+        engine.process(&mut [&mut cell], 100.0, true);
+        assert_eq!(deepest(&engine), 0.0);
+    }
 }
 
 /// 17か所目のハウリングが来て、空きノッチがなければ知らせる
 #[test]
 fn tells_when_no_notch_is_free() {
-    let mut engine = Engine::new(48000.0);
-    let mut run = |count: i32| {
-        for i in 0..1500 {
+    let run = |count: i32| {
+        let mut engine = Engine::new(48000.0);
+        (0..1500).any(|i| {
             let mut cell: Vec<f32> = (0..64).map(|k| {
                 let t = f64::from(i * 64 + k) / 48000.0;
-                (0..count).map(|n| 0.03 * (std::f64::consts::TAU * (700.0 + 1000.0 * f64::from(n)) * t).sin()).sum::<f64>() as f32
+                // 毎秒60 dBで育つ
+                let loud = 10.0_f64.powf((60.0 * t - 75.0).min(-30.0) / 20.0);
+                (0..count).map(|n| loud * (std::f64::consts::TAU * (700.0 + 1000.0 * f64::from(n)) * t).sin()).sum::<f64>() as f32
             }).collect();
             engine.process(&mut [&mut cell], 100.0, false);
-        }
-        engine.full()
+            engine.full()
+        })
     };
     assert!(!run(12));
     assert!(run(18));
 }
 
-/// ハウリングが止まれば、ホールドとリリースを経て0 dBへ戻る
+/// ハウリングが止まれば、ホールドとリリースを経て0 dBへ戻る。下限まで下げても止まらなければ知らせる
 #[test]
 fn lets_go_after_the_howl() {
     let mut engine = Engine::new(48000.0);
-    let mut run = |from: f32, to: f32, loud: f32| {
-        for i in (from * 750.0) as usize..(to * 750.0) as usize {
-            let mut cell: Vec<f32> = (0..64).map(|k| loud * (TAU * 2500.0 * ((i * 64 + k) % 48000) as f32 / 48000.0).sin()).collect();
-            engine.process(&mut [&mut cell], 100.0, false);
-        }
-        (deepest(&engine), engine.notches().iter().any(|notch| notch.limit))
-    };
-    assert_eq!(run(0.0, 1.0, 0.2), (FLOOR_DB, true));
-    assert_eq!(run(1.0, 2.5, 0.0), (FLOOR_DB, false));
-    assert_eq!(run(2.5, 7.0, 0.0).0, 0.0);
+    let limit = |engine: &Engine| engine.notches().iter().any(|notch| notch.limit);
+    endless(&mut engine);
+    assert!(limit(&engine));
+    assert_eq!(silence(&mut engine, 1125, false), FLOOR_DB);
+    assert!(!limit(&engine));
+    assert_eq!(silence(&mut engine, 3375, false), 0.0);
 }
 
 /// マイクとスピーカーの特性を表すFIRの長さ
@@ -446,36 +508,209 @@ fn gains_six_decibels_before_feedback() {
 
 #[test]
 fn channels_share_the_same_notch() {
-    let mut engine = Engine::new(48000.0);
-    let mut last = [0.0; 2];
-    for i in 0..750 {
-        let mut left: Vec<f32> = (0..64).map(|k| 0.2 * (TAU * 1000.0 * ((i * 64 + k) % 48000) as f32 / 48000.0).sin()).collect();
-        let mut right: Vec<f32> = left.iter().map(|x| x * 0.1).collect();
-        engine.process(&mut [&mut left, &mut right], 100.0, false);
-        last = [left, right].map(|x| x.iter().map(|x| x * x).sum::<f32>().sqrt());
+    let (mut engine, mut howl) = (Engine::new(48000.0), Howl::new(1000.0, 6.0));
+    let mut deep = false;
+    for _ in 0..750 {
+        let sound = howl.step(&mut engine, [1.0, 0.1]).map(|x| x.iter().map(|x| x * x).sum::<f32>().sqrt());
+        assert!((sound[1] - sound[0] * 0.1).abs() <= sound[0] * 0.001, "{sound:?}");
+        deep |= deepest(&engine) <= -10.0;
     }
-    assert!((last[1] / last[0] - 0.1).abs() < 0.001 && last[0] < 0.1, "{last:?}");
+    assert!(deep && howl.level < -50.0);
 }
 
 /// NaNや無限大が届いても、次のホップからは元どおりに動く
 #[test]
 fn recovers_from_broken_input() {
     for broken in [f32::NAN, f32::INFINITY, 1.0e30] {
-        let mut engine = Engine::new(48000.0);
-        let mut last = [0.0; 64];
-        for i in 0..750 {
-            last = std::array::from_fn(|k| 0.2 * (TAU * 1000.0 * ((i * 64 + k) % 48000) as f32 / 48000.0).sin());
-            if i == 300 {
-                last[5] = broken;
-            }
-            engine.process(&mut [&mut last], 100.0, false);
+        let (mut engine, mut howl) = (Engine::new(48000.0), Howl::new(1000.0, 6.0));
+        for _ in 0..300 {
+            howl.step(&mut engine, [1.0]);
         }
-        assert!(last.iter().all(|x| x.abs() < 0.1), "{broken}のあと: {last:?}");
+        engine.process(&mut [&mut [broken; 64]], 100.0, false);
+        howl.level = -75.0;
+        let mut last = [[0.0; 64]];
+        (0..750).for_each(|_| last = howl.step(&mut engine, [1.0]));
+        assert!(last[0].iter().all(|x| x.abs() < 0.01), "{broken}のあと: {last:?}");
+        assert!(howl.level < -50.0 && deepest(&engine) <= -6.0, "{broken}のあと: {}", howl.level);
+    }
+}
+
+// ---- AI判定
+
+/// PyTorchで計算した答えと一致する。中身は「入力18×32、入力7、答え」の繰り返し
+#[test]
+fn judge_matches_pytorch() {
+    let data: Vec<f32> = include_bytes!("../tests/judge.bin").as_chunks().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+    let judge = Judge::new();
+    for one in data.as_chunks::<{ 18 * 32 + FACTS + 1 }>().0 {
+        let patch = std::array::from_fn(|r| std::array::from_fn(|t| one[r * SPAN + t]));
+        let score = judge.score(&patch, &std::array::from_fn(|i| one[18 * SPAN + i]));
+        let right = one[18 * SPAN + FACTS];
+        assert!((score - right).abs() < 1.0e-3 * (1.0 + right.abs()), "{score}のはずが{right}");
+    }
+}
+
+/// 伸ばした和音。カットしても音量は変わらない
+fn chords(seconds: f32, seed: u64) -> Vec<f32> {
+    let mut dice = Dice(seed * 7919 + 17);
+    let mut sound = vec![0.0; (seconds * 48000.0) as usize];
+    for start in (0..sound.len()).step_by(48000) {
+        for _ in 0..3 {
+            let (hz, loud) = (220.0 * 2.0_f32.powf((dice.roll() * 24.0).floor() / 12.0), 0.02 + 0.03 * dice.roll());
+            for (k, to) in sound[start..].iter_mut().take(44000).enumerate() {
+                let t = k as f32 / 48000.0;
+                let shape = (t * 40.0).min(1.0) * ((44000 - k) as f32 / 2000.0).min(1.0) * (-0.5 * t).exp();
+                *to += loud * shape * (1..6).map(|n| (TAU * (hz * n as f32 * t).fract()).sin() / (n * n) as f32).sum::<f32>();
+            }
+        }
+    }
+    sound
+}
+
+/// 楽器の持続音を、深くカットし続けない。判定がないと96.9 %の時間で深くカットするので、その4分の1以下とする
+#[test]
+fn stays_shallow_on_instruments() {
+    let (mut deep, mut all) = (0, 0);
+    for seed in 0..4 {
+        let mut engine = Engine::new(48000.0);
+        for cell in chords(8.0, seed).chunks_mut(64) {
+            engine.process(&mut [cell], 100.0, false);
+            deep += usize::from(strength(deepest(&engine), 100.0) <= -9.0);
+            all += 1;
+        }
+    }
+    let part = deep as f32 / all as f32;
+    println!("楽器を深くカットした時間 {:.1} %", part * 100.0);
+    assert!(part < 0.242, "{part}");
+}
+
+/// 外の音とみなしたあとでも、同じ周波数でハウリングが育ち始めたら止める
+#[test]
+fn catches_a_howl_that_follows_a_note() {
+    let mut engine = Engine::new(48000.0);
+    for i in 0..1500 {
+        let mut cell: [f32; 64] = std::array::from_fn(|k| 0.01 * (TAU * 1000.0 * ((i * 64 + k) % 48000) as f32 / 48000.0).sin());
+        engine.process(&mut [&mut cell], 100.0, false);
+    }
+    let mut howl = Howl { level: -40.0, ..Howl::new(1000.0, 6.0) };
+    for _ in 0..750 {
+        howl.step(&mut engine, [1.0]);
+    }
+    assert!(howl.level < -50.0, "{}", howl.level);
+}
+
+/// 止まらない持続音を `cells` × 64サンプル流し、いちばん深いGRを返す。Strengthを掛けたあとの値
+fn hold(engine: &mut Engine, loud: f32, cells: std::ops::Range<usize>, amount: f32, muted: bool) -> f32 {
+    let mut deep = 0.0_f32;
+    for i in cells {
+        let mut cell: [f32; 64] = std::array::from_fn(|k| loud * (TAU * 1000.0 * ((i * 64 + k) % 48000) as f32 / 48000.0).sin());
+        engine.process(&mut [&mut cell], amount, muted);
+        deep = deep.min(strength(deepest(engine), amount));
+    }
+    deep
+}
+
+/// 判定が出るまでのカットは、Strengthによらず、実際に掛かる深さで−6 dBまで
+#[test]
+fn tries_six_decibels_at_any_strength() {
+    for amount in [40.0, 60.0, 80.0, 100.0] {
+        let applied = strength(before_strength(-6.0, amount), amount);
+        assert!((applied + 6.0).abs() < 0.05, "Strength {amount} %で{applied} dB");
+        let deep = hold(&mut Engine::new(48000.0), 0.01, 0..750, amount, false);
+        assert!((-6.1..-3.0).contains(&deep), "Strength {amount} %で{deep} dB");
+    }
+}
+
+/// Strengthが低く、いちばん深くしても−6 dBに届かないときは、判定を待たずにカットし続ける
+#[test]
+fn does_not_judge_at_low_strength() {
+    let mut engine = Engine::new(48000.0);
+    hold(&mut engine, 0.01, 0..750, 30.0, false);
+    assert_eq!(deepest(&engine), FLOOR_DB);
+}
+
+/// Mute中はループが切れているので、鳴り続けてもハウリングの証拠にならない
+#[test]
+fn a_note_held_through_a_mute_stays_shallow() {
+    let mut engine = Engine::new(48000.0);
+    hold(&mut engine, 0.01, 0..750, 100.0, false);
+    hold(&mut engine, 0.01, 750..3000, 100.0, true);
+    let deep = hold(&mut engine, 0.01, 3000..3200, 100.0, false);
+    assert!(deep > -6.1, "{deep} dB");
+}
+
+/// 外の音とみなしたあとでも、−6 dBFSを超えたら深くカットし、外さない
+#[test]
+fn cuts_a_very_loud_tone() {
+    let mut engine = Engine::new(48000.0);
+    assert!(hold(&mut engine, 0.35, 0..600, 100.0, false) > -6.1);
+    hold(&mut engine, 0.65, 600..900, 100.0, false);
+    assert_eq!(deepest(&engine), FLOOR_DB);
+}
+
+/// 頭打ちになったハウリングは、話し声にときどき隠れても止める
+#[test]
+fn stops_a_loud_howl_behind_syllables() {
+    let mut dice = Dice(77);
+    let noise: Vec<f32> = (0..48000).map(|_| 0.6 * (dice.roll() * 2.0 - 1.0)).collect();
+    // 0.7秒ごとに0.15秒、広い帯域の音が重なる
+    let other = |at: usize| if at % 33600 < 7200 { noise[at % 48000] } else { 0.0 };
+    let (mut engine, mut howl) = (Engine::new(48000.0), Howl { level: -12.0, ..Howl::new(1000.0, 9.0) });
+    for _ in 0..3750 {
+        howl.run(&mut engine, [1.0], 100.0, other);
+    }
+    assert!(howl.level < -50.0, "{}", howl.level);
+}
+
+/// ホールドの間に鳴り直したハウリングは、残り時間ではなく、初めから調べる
+#[test]
+fn tries_again_when_a_howl_returns_during_the_hold() {
+    let mut engine = Engine::new(48000.0);
+    // 判定が終わる前に止まる
+    let mut first = Howl { level: -30.0, ..Howl::new(1000.0, 3.0) };
+    while deepest(&engine) > before_strength(-6.0, 100.0) + 0.1 {
+        first.step(&mut engine, [1.0]);
+    }
+    silence(&mut engine, 750, false);
+    let mut again = Howl { level: -40.0, ..Howl::new(1000.0, 7.0) };
+    let mut top = -75.0_f32;
+    for _ in 0..1500 {
+        again.step(&mut engine, [1.0]);
+        top = top.max(again.level);
+    }
+    assert!(top < -16.0 && again.level < -50.0, "最大{top}、2秒後{}", again.level);
+}
+
+// ---- ハウリング取り
+
+/// 頭打ちのハウリングが外の音とみなされたあとでも、ハウリング取りを始めたらすぐ止め、実行中は外さない
+#[test]
+fn rehearsal_does_not_judge() {
+    let mut engine = Engine::new(48000.0);
+    hold(&mut engine, 0.1, 0..300, 100.0, false);
+    engine.rehearse();
+    hold(&mut engine, 0.1, 300..375, 100.0, false);
+    assert_eq!(deepest(&engine), FLOOR_DB);
+    for from in (375..1500).step_by(75) {
+        hold(&mut engine, 0.1, from..from + 75, 100.0, false);
         assert_eq!(deepest(&engine), FLOOR_DB);
     }
 }
 
-// ---- ハウリング取り
+/// 固定ノッチが効いている周波数のハウリングは、判定せずに止める
+#[test]
+fn stops_a_howl_on_a_fixed_notch() {
+    let mut engine = Engine::new(48000.0);
+    let mut kept = Kept::default();
+    (kept[0], kept[1]) = (1000.0, -12.0);
+    engine.rehearsal.load(&kept);
+    engine.clear();
+    let mut howl = Howl { level: -12.0, ..Howl::new(1000.0, 15.0) };
+    for _ in 0..375 {
+        howl.step(&mut engine, [1.0]);
+    }
+    assert!(howl.level < -30.0, "{}", howl.level);
+}
 
 /// ほぼ無音の部屋でゲインを上げていき、鳴った周波数に固定ノッチを入れる
 fn rehearse(room: &Room) -> Engine {

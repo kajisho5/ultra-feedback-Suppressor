@@ -1,0 +1,6 @@
+[package]
+name = "record"
+edition = "2024"
+publish = false
+
+[workspace]

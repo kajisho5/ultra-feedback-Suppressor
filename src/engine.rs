@@ -1,11 +1,11 @@
 //! 検出からEQまでをつなぐ。volundには依存しない（docs/DESIGN.md 4.1）
 
 use crate::bank::{Bank, CELL};
-use crate::detect::{Detector, MOST, Notch};
+use crate::detect::{ASKS, Detector, MOST, Notch};
 use crate::fft::{Fft, hann, pair_power};
 use crate::layout::Layout;
 use crate::rehearse::{Rehearsal, Stage};
-use crate::shape::{spread, strength};
+use crate::shape::{depth, spread, strength};
 use crate::solve::{SWEEPS, Solver};
 
 pub struct Engine {
@@ -28,10 +28,19 @@ pub struct Engine {
     place: usize, // ringの次に書く所
     count: usize, // ホップの中で何サンプル進んだか
     step: usize,  // 分析を何段まで済ませたか
+    spent: usize, // 済ませた段の重さの合計
 }
 
 /// パワーをdBに直す処理を、何段に分けるか
 const SLICES: usize = 4;
+
+/// 固定ノッチがこれより深く効いている周波数は、判定せずにカットする（dB）
+const KNOWN_DB: f32 = -2.0;
+
+/// この段で、前のホップで見つけた候補を1つ判定するか。軽いFFTの段に1つずつ足す
+fn judges(step: usize) -> bool {
+    step % 2 == 1 && step < 2 * ASKS
+}
 
 /// ホップ長。どれも32の倍数で、約4 ms
 fn hop_of(rate: f64) -> usize {
@@ -64,6 +73,7 @@ impl Engine {
             place: 0,
             count: 0,
             step: 0,
+            spent: 0,
         }
     }
 
@@ -97,7 +107,7 @@ impl Engine {
         self.from.copy_from_slice(&self.solver.y);
         self.to.copy_from_slice(&self.solver.y);
         self.ring.iter_mut().for_each(|ring| ring.fill(0.0));
-        (self.place, self.count, self.step) = (0, 0, 0);
+        (self.place, self.count, self.step, self.spent) = (0, 0, 0, 0);
     }
 
     /// `sound` は1chか2ch。長さは自由。`amount` はStrength（%）、`muted` は後段で音を止めているか
@@ -129,6 +139,7 @@ impl Engine {
             if self.count == self.hop {
                 self.count = 0;
                 self.step = 0;
+                self.spent = 0;
                 self.from.copy_from_slice(&self.to);
                 self.to.copy_from_slice(&self.solver.y);
             }
@@ -146,14 +157,31 @@ impl Engine {
         }
     }
 
-    /// 1ホップぶんの分析を、ホップの中の全セルへ均等に分けて進める。
+    /// 分析の1段の重さ。実測した計算時間の比（docs/DESIGN.md 4.2）
+    fn cost(&self, step: usize) -> usize {
+        let fft = self.fft.stages();
+        match step {
+            0 => 24,
+            step if step <= fft => 5 + 8 * usize::from(judges(step)),
+            step if step <= fft + SLICES => 12,
+            step if step == fft + SLICES + 1 => 24,
+            _ => 19,
+        }
+    }
+
+    /// 1ホップぶんの分析を、ホップの中の全セルへ、重さが均等になるように分けて進める。
     /// 何台も並べたとき、全台の重い計算が同じ瞬間に重なって音切れするのを防ぐ
     fn work(&mut self, amount: f32, muted: bool) {
         let steps = self.fft.stages() + SLICES + SWEEPS + 2;
-        let until = (steps * self.count).div_ceil(self.hop);
-        while self.step < until {
+        let all: usize = (0..steps).map(|step| self.cost(step)).sum();
+        let until = (all * self.count).div_ceil(self.hop);
+        while self.spent < until {
             let step = self.step;
             self.step += 1;
+            self.spent += self.cost(step);
+            if judges(step) {
+                self.detector.judge();
+            }
             if !self.analyze(step, amount, muted) {
                 self.clear();
                 return;
@@ -178,9 +206,12 @@ impl Engine {
         }
         match step - SLICES {
             0 => {
-                self.detector.hop(&self.db, muted, self.rehearsal.running());
+                let amount = self.amount(amount);
+                let fixed = self.rehearsal.fixed;
+                let known = |hz| fixed.iter().any(|one| depth(&self.layout, one.hz, one.gr_db, hz) < KNOWN_DB);
+                self.detector.hop(&self.db, muted, self.rehearsal.running(), amount, known);
                 self.rehearsal.hop(&self.detector.notches, muted, self.seconds);
-                self.aim(self.amount(amount));
+                self.aim(amount);
                 self.solver.start(&self.goal);
             }
             SWEEPS.. => {

@@ -4,7 +4,7 @@
 [plugin]
 id       = "io.github.kajisho5.ultra-feedback-suppressor"
 name     = "Ultra Feedback Suppressor"
-version  = "0.2.0"
+version  = "0.3.0"
 summary  = "ハウリングを検出し、その周波数だけを自動でカットする"
 features = ["equalizer", "restoration"]
 

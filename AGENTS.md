@@ -11,6 +11,7 @@
 | --- | --- |
 | `volund.toml` | 製品の情報、パラメータ、画面の配置 |
 | `src/detect.rs` | 検出器とノッチの状態遷移。検出条件は `TUNING` |
+| `src/judge.rs`・`src/judge.bin` | AI判定と、学習した重み。学習は `training/`、手順は `docs/DESIGN.md` 5.5 |
 | `src/shape.rs`・`src/solve.rs`・`src/bank.rs` | Strength、GR分配（NNLS）、EQバンク |
 | `src/rehearse.rs` | ハウリング取り。固定ノッチの追加、深さ、終わる条件 |
 | `src/engine.rs` | 上の部品をつなぐ。volundに依存しない |
@@ -24,7 +25,8 @@
 - どの周波数も持ち上げない。レイテンシーは0サンプル。
 - オーディオスレッド（`control`・`process`・`reset`）でメモリ確保、ロック、ファイル操作をしない。
 - `unsafe` を使わない。
-- 検出条件を変えたら、話し声での誤検出と、閉ループでの抑制の両方を測り直し、`docs/DESIGN.md` 6章の数値を更新する。
+- `src/judge.bin` と `tests/judge.bin` は `training/fit.py` が書く。手で直さない。
+- 検出条件を変えたら、話し声での誤検出と、閉ループでの抑制の両方を測り直し、`docs/DESIGN.md` 5.3と6章の数値を更新する。
 - 警告色は、人がchフェーダーを下げる必要があるときだけに使う。
 - 画面・ドキュメントは、PAとミキシングの用語で統一する。
 - `plugin.id`、`maker.code`、パラメータの `id`・範囲は、公開したら変えない。
