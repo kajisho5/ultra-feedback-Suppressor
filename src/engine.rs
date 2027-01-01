@@ -4,6 +4,7 @@ use crate::bank::{Bank, CELL};
 use crate::detect::{Detector, MOST, Notch};
 use crate::fft::{Fft, hann, pair_power};
 use crate::layout::Layout;
+use crate::rehearse::{Rehearsal, Stage};
 use crate::shape::{spread, strength};
 use crate::solve::{SWEEPS, Solver};
 
@@ -11,6 +12,7 @@ pub struct Engine {
     layout: Layout,
     bank: Bank,
     detector: Detector,
+    pub rehearsal: Rehearsal,
     solver: Solver,
     fft: Fft,
     window: Vec<f32>,
@@ -22,6 +24,7 @@ pub struct Engine {
     from: Vec<f32>, // ホップの初めのベルの深さ
     to: Vec<f32>,   // ホップの終わりのベルの深さ
     hop: usize,
+    seconds: f32, // 1ホップの長さ
     place: usize, // ringの次に書く所
     count: usize, // ホップの中で何サンプル進んだか
     step: usize,  // 分析を何段まで済ませたか
@@ -44,6 +47,7 @@ impl Engine {
         Engine {
             bank: Bank::new(&layout, rate),
             detector: Detector::new(rate as f32, size, window, hop),
+            rehearsal: Rehearsal::default(),
             solver: Solver::new(&layout, rate),
             fft: Fft::new(size),
             window: hann(window),
@@ -56,6 +60,7 @@ impl Engine {
             to: vec![0.0; layout.len()],
             layout,
             hop,
+            seconds: hop as f32 / rate as f32,
             place: 0,
             count: 0,
             step: 0,
@@ -71,13 +76,26 @@ impl Engine {
         self.detector.full()
     }
 
-    /// 始めの状態に戻す
+    /// 自動ノッチに掛けるStrength。ハウリング取りの間と、終わってchフェーダーを下げてもらう間は、必ず止められるように100 %とする
+    pub fn amount(&self, strength: f32) -> f32 {
+        if self.rehearsal.stage() == Stage::Idle { strength } else { 100.0 }
+    }
+
+    /// ハウリング取りを始める、または終える
+    pub fn rehearse(&mut self) {
+        self.rehearsal.toggle(&self.detector.notches);
+    }
+
+    /// 始めの状態に戻す。固定ノッチは残し、初めの音から効かせる
     pub fn clear(&mut self) {
         self.bank.clear();
         self.detector.clear();
         self.solver.clear();
-        self.from.fill(0.0);
-        self.to.fill(0.0);
+        self.rehearsal.stop();
+        self.aim(0.0);
+        self.solver.solve(&self.goal);
+        self.from.copy_from_slice(&self.solver.y);
+        self.to.copy_from_slice(&self.solver.y);
         self.ring.iter_mut().for_each(|ring| ring.fill(0.0));
         (self.place, self.count, self.step) = (0, 0, 0);
     }
@@ -117,6 +135,17 @@ impl Engine {
         }
     }
 
+    /// 自動ノッチと固定ノッチを重ねて、`goal` を作る。Strengthは自動ノッチだけに掛ける
+    fn aim(&mut self, amount: f32) {
+        self.goal.fill(0.0);
+        for notch in self.detector.notches.iter().filter(|notch| notch.gr_db < 0.0) {
+            spread(&self.layout, notch.hz, strength(notch.gr_db, amount), &mut self.goal);
+        }
+        for fixed in self.rehearsal.used() {
+            spread(&self.layout, fixed.hz, fixed.gr_db, &mut self.goal);
+        }
+    }
+
     /// 1ホップぶんの分析を、ホップの中の全セルへ均等に分けて進める。
     /// 何台も並べたとき、全台の重い計算が同じ瞬間に重なって音切れするのを防ぐ
     fn work(&mut self, amount: f32, muted: bool) {
@@ -149,11 +178,9 @@ impl Engine {
         }
         match step - SLICES {
             0 => {
-                self.detector.hop(&self.db, muted);
-                self.goal.fill(0.0);
-                for notch in self.detector.notches.iter().filter(|notch| notch.gr_db < 0.0) {
-                    spread(&self.layout, notch.hz, strength(notch.gr_db, amount), &mut self.goal);
-                }
+                self.detector.hop(&self.db, muted, self.rehearsal.running());
+                self.rehearsal.hop(&self.detector.notches, muted, self.seconds);
+                self.aim(self.amount(amount));
                 self.solver.start(&self.goal);
             }
             SWEEPS.. => {

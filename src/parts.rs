@@ -4,6 +4,7 @@ use crate::bank::{warp, power};
 use crate::detect::MOST;
 use crate::fft::{Fft, hann, pair_power};
 use crate::layout::Layout;
+use crate::rehearse::{FIXED, Fixed, Stage};
 use crate::shape::spread;
 use crate::solve::Solver;
 use crate::telemetry::{Notch, Word};
@@ -198,6 +199,8 @@ struct Curve {
     tools: Option<(Layout, Solver)>,
     notches: [Notch; MOST],
     full: bool, // 空きノッチがない
+    fixed: [Fixed; FIXED],
+    stage: Stage,
     last: f32,
     quiet: f32, // 値が変わらなくなってからの時間（秒）
     seen: Vec<f32>, // 描いているベルの深さ
@@ -206,7 +209,7 @@ struct Curve {
 }
 
 pub fn curve(_: &[Knob]) -> Box<dyn Piece> {
-    Box::new(Curve { rate: 0.0, tools: None, notches: Default::default(), full: false, last: f32::NAN, quiet: 0.0, seen: Vec::new(), line: vec![0.0; POINTS], warps: Vec::new() })
+    Box::new(Curve { rate: 0.0, tools: None, notches: Default::default(), full: false, fixed: Default::default(), stage: Stage::Idle, last: f32::NAN, quiet: 0.0, seen: Vec::new(), line: vec![0.0; POINTS], warps: Vec::new() })
 }
 
 impl Curve {
@@ -218,12 +221,18 @@ impl Curve {
     }
     /// 人がchフェーダーを下げる必要がある
     fn alarm(&self) -> bool {
-        self.limit().is_some() || self.full || self.shown().count() == MOST
+        self.limit().is_some() || self.crowded() || self.stage == Stage::Done
+    }
+    /// 空きノッチがない
+    fn crowded(&self) -> bool {
+        self.full || self.shown().count() == MOST
     }
     fn status(&self) -> String {
         match (self.limit(), self.shown().count()) {
             (Some(notch), _) => format!("{} がGR上限に到達　chフェーダーを下げてください", name(notch.hz)),
-            (None, _) if self.alarm() => format!("ノッチ{MOST}か所をすべて使用中　chフェーダーを下げてください"),
+            (None, _) if self.crowded() => format!("ノッチ{MOST}か所をすべて使用中　chフェーダーを下げてください"),
+            (None, _) if self.stage == Stage::Done => format!("固定ノッチ{}本が入りました　chフェーダーを6 dB下げてください", self.fixed.iter().filter(|fixed| fixed.gr_db < 0.0).count()),
+            (None, _) if self.stage == Stage::Running => "ハウリング取り中　chフェーダーをゆっくり上げてください".into(),
             (None, 0) => "ハウリング未検出".into(),
             (None, count) => format!("{count} か所を抑制中"),
         }
@@ -249,7 +258,7 @@ impl Piece for Curve {
             let layout = Layout::new(f64::from(rate));
             self.seen = vec![0.0; layout.len()];
             self.line.fill(0.0);
-            (self.notches, self.full) = Default::default();
+            (self.notches, self.full, self.fixed, self.stage) = Default::default();
             self.warps = (0..POINTS).map(|i| warp(hz_of(i as f32 / FINE as f32).min(rate * 0.499), rate)).collect();
             self.tools = Some((layout.clone(), Solver::new(&layout, f64::from(rate))));
         }
@@ -261,6 +270,8 @@ impl Piece for Curve {
                 match Word::unpack(*word) {
                     Word::Notch(slot, notch) => self.notches[slot] = notch,
                     Word::Full(full) => self.full = full,
+                    Word::Fixed(slot, fixed) => self.fixed[slot] = fixed,
+                    Word::Stage(stage) => self.stage = stage,
                 }
             }
         }
@@ -269,12 +280,15 @@ impl Piece for Curve {
     fn step(&mut self, seconds: f32) -> bool {
         self.quiet += seconds;
         if self.quiet > STALE {
-            (self.notches, self.full) = Default::default();
+            (self.notches, self.full, self.fixed, self.stage) = Default::default();
         }
         let Some((layout, solver)) = &mut self.tools else { return false };
         let mut goal = vec![0.0; layout.len()];
         for notch in self.notches.iter().filter(|notch| notch.gr_db < 0.0) {
             spread(layout, notch.hz, notch.gr_db, &mut goal);
+        }
+        for fixed in self.fixed.iter().filter(|fixed| fixed.gr_db < 0.0) {
+            spread(layout, fixed.hz, fixed.gr_db, &mut goal);
         }
         solver.solve(&goal);
         let mut moving = false;
@@ -302,7 +316,7 @@ impl Piece for Curve {
     fn draw(&self, to: &mut Sheet) {
         let tone = match self.shown().count() {
             _ if self.alarm() => ALARM,
-            0 => SOFT,
+            0 if self.stage == Stage::Idle => SOFT,
             _ => INK,
         };
         to.fitted(&self.status(), at(PLOT.x0, 18.0), NAME, tone, Side::Left, PLOT.x1 - PLOT.x0);
@@ -316,6 +330,10 @@ impl Piece for Curve {
             let mid = ((x_of(notch.hz) - PLOT.x0 - 1.5) / PITCH * FINE as f32) as usize;
             to.path(points(mid.saturating_sub(14), (mid + 14).min(POINTS)), 2.8, ALARM);
         }
+        for fixed in self.fixed.iter().filter(|fixed| fixed.gr_db < 0.0) {
+            let (x, y) = (x_of(fixed.hz), y_of(0.0) - 4.0);
+            to.fill([at(x - 4.5, y - 7.0), at(x + 4.5, y - 7.0), at(x, y)], INK);
+        }
         // 深い順に、重ならない所だけラベルを出す
         let mut shown: Vec<&Notch> = self.shown().collect();
         shown.sort_by(|a, b| b.limit.cmp(&a.limit).then(a.gr_db.total_cmp(&b.gr_db)));
@@ -326,8 +344,8 @@ impl Piece for Curve {
                 continue;
             }
             taken.push(x);
-            to.text(&name(notch.hz), at(x, PLOT.y0 - 9.0), NAME, if notch.limit { ALARM } else { INK }, Side::Middle);
-            to.text(&format!("{} dB", minus(notch.gr_db)), at(x, PLOT.y0 + 5.0), UNIT, if notch.limit { ALARM } else { SOFT }, Side::Middle);
+            to.text(&name(notch.hz), at(x, PLOT.y0 - 17.0), NAME, if notch.limit { ALARM } else { INK }, Side::Middle);
+            to.text(&format!("{} dB", minus(notch.gr_db)), at(x, PLOT.y0 - 3.0), UNIT, if notch.limit { ALARM } else { SOFT }, Side::Middle);
         }
     }
 
@@ -536,5 +554,118 @@ impl Piece for Plate {
     }
     fn says(&self) -> String {
         format!("{} {}", self.knob.name(), self.state())
+    }
+}
+
+// ---- ハウリング取り
+
+/// 固定ノッチの一覧。卓のEQへ書き写せるように、周波数と深さを数字で出す
+#[derive(Default)]
+struct List {
+    fixed: [Fixed; FIXED],
+    fresh: bool, // まだ描いていない変化がある
+}
+
+pub fn fixed(_: &[Knob]) -> Box<dyn Piece> {
+    Box::new(List::default())
+}
+
+impl List {
+    fn used(&self) -> impl Iterator<Item = &Fixed> {
+        self.fixed.iter().filter(|fixed| fixed.gr_db < 0.0)
+    }
+}
+
+fn brief(hz: f32) -> String {
+    if hz >= 1000.0 { format!("{:.2}k", hz / 1000.0) } else { format!("{hz:.0}") }
+}
+
+impl Piece for List {
+    fn size(&self) -> (f32, f32) {
+        (ROW, 66.0)
+    }
+    /// 処理が止まっている間も、最後に届いた一覧を見せ続ける
+    fn hear(&mut self, sound: &Sound) {
+        for word in sound.left.iter().filter(|word| !word.is_nan()) {
+            if let Word::Fixed(slot, fixed) = Word::unpack(*word) {
+                self.fresh |= self.fixed[slot] != fixed;
+                self.fixed[slot] = fixed;
+            }
+        }
+    }
+    fn step(&mut self, _: f32) -> bool {
+        std::mem::take(&mut self.fresh)
+    }
+    fn draw(&self, to: &mut Sheet) {
+        to.text("固定ノッチ", at(0.0, 16.0), NAME, INK, Side::Left);
+        to.text(&format!("{} / {FIXED}", self.used().count()), at(ROW, 16.0), NAME, INK, Side::Right);
+        let mut sorted: Vec<&Fixed> = self.used().collect();
+        sorted.sort_by(|a, b| a.hz.total_cmp(&b.hz));
+        let pitch = (ROW + 8.0) / FIXED as f32;
+        for i in 0..FIXED {
+            let x = pitch * i as f32;
+            let one = sorted.get(i);
+            to.line(at(x, 28.0), at(x + pitch - 8.0, 28.0), if one.is_some() { 3.0 } else { THIN }, if one.is_some() { INK } else { FAINT });
+            if let Some(fixed) = one {
+                to.text(&brief(fixed.hz), at(x, 46.0), NAME, INK, Side::Left);
+                to.text(&format!("{} dB", minus(fixed.gr_db)), at(x, 62.0), UNIT, SOFT, Side::Left);
+            }
+        }
+    }
+    fn says(&self) -> String {
+        let all: Vec<String> = self.used().map(|fixed| format!("{} {} dB", name(fixed.hz), minus(fixed.gr_db))).collect();
+        format!("固定ノッチ {}本 {}", all.len(), all.join("、"))
+    }
+}
+
+/// `rehearse` ボタンの大きさ
+const KEY: (f32, f32) = (188.0, 36.0);
+
+/// ハウリング取りの状態と、ボタンの押し方を見せる板。押す所は、この上に重ねた `rehearse` と `erase`
+struct Board {
+    running: bool,
+    quiet: f32, // 処理が止まってからの時間（秒）
+}
+
+pub fn rehearse(_: &[Knob]) -> Box<dyn Piece> {
+    Box::new(Board { running: false, quiet: 0.0 })
+}
+
+impl Board {
+    fn state(&self) -> &'static str {
+        match (self.quiet > STALE, self.running) {
+            (true, _) => "処理停止中",
+            (_, true) => "実行中　長押しで終了",
+            _ => "長押しで開始",
+        }
+    }
+}
+
+impl Piece for Board {
+    fn size(&self) -> (f32, f32) {
+        (KEY.0, 112.0)
+    }
+    fn hear(&mut self, sound: &Sound) {
+        for word in sound.left.iter().filter(|word| !word.is_nan()) {
+            self.quiet = 0.0;
+            if let Word::Stage(stage) = Word::unpack(*word) {
+                self.running = stage == Stage::Running;
+            }
+        }
+    }
+    fn step(&mut self, seconds: f32) -> bool {
+        let live = self.quiet <= STALE;
+        self.quiet += seconds;
+        live
+    }
+    fn draw(&self, to: &mut Sheet) {
+        if self.running {
+            to.block(Area::of(0.0, 0.0, KEY.0, KEY.1), INK.times(0.35));
+        }
+        to.text(self.state(), at(KEY.0 * 0.5, 50.0), UNIT, if self.running { INK } else { SOFT }, Side::Middle);
+        to.text("長押しで固定ノッチを消す", at(KEY.0 * 0.5, 108.0), UNIT, SOFT, Side::Middle);
+    }
+    fn says(&self) -> String {
+        format!("ハウリング取り {}", self.state())
     }
 }

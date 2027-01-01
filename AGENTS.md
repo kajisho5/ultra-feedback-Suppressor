@@ -12,6 +12,7 @@
 | `volund.toml` | 製品の情報、パラメータ、画面の配置 |
 | `src/detect.rs` | 検出器とノッチの状態遷移。検出条件は `TUNING` |
 | `src/shape.rs`・`src/solve.rs`・`src/bank.rs` | Strength、GR分配（NNLS）、EQバンク |
+| `src/rehearse.rs` | ハウリング取り。固定ノッチの追加、深さ、終わる条件 |
 | `src/engine.rs` | 上の部品をつなぐ。volundに依存しない |
 | `src/parts.rs`・`src/telemetry.rs` | 画面の部品と、画面へ送る値 |
 | `src/tests.rs` | DSPのテスト。閉ループのハウリング試験を含む |

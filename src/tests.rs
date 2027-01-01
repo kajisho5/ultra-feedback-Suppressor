@@ -4,10 +4,11 @@ use crate::bank::{Bank, CELL, bell_db};
 use crate::detect::{Event, Phase, next};
 use crate::engine::Engine;
 use crate::fft::Fft;
-use crate::layout::{Layout, MOST};
+use crate::layout::Layout;
+use crate::rehearse::{Fixed, Kept, Rehearsal, Stage};
 use crate::shape::{FLOOR_DB, strength};
 use crate::solve::Solver;
-use crate::telemetry::{Notch, WORDS, Word};
+use crate::telemetry::{Notch, Word};
 use std::f32::consts::TAU;
 
 const RATES: [f64; 7] = [22050.0, 32000.0, 44100.0, 48000.0, 88200.0, 96000.0, 192000.0];
@@ -33,7 +34,6 @@ fn layout_matches_the_design() {
     assert_eq!(counts, [112, 128, 136, 139, 139, 139, 139]);
     for rate in RATES {
         let layout = Layout::new(rate);
-        assert!(layout.len() <= MOST);
         assert!(layout.hz.windows(2).all(|w| w[0] < w[1]));
         assert!(layout.hz.iter().all(|hz| f64::from(*hz) < 0.495 * rate));
     }
@@ -142,10 +142,10 @@ fn telemetry_survives_the_trip() {
 
 /// ノッチ `count` 個の状態を一巡ぶん送り、表示を返す
 fn status(piece: &mut dyn volund::draw::Piece, rate: f32, count: usize, gr_db: f32, limit: bool, full: bool) -> String {
-    let words: Vec<f32> = (0..WORDS).map(|slot| {
+    let words: Vec<f32> = (0..17).map(|slot| {
         let on = slot < count;
         let notch = Notch { hz: 500.0 + 300.0 * slot as f32, gr_db: if on { gr_db } else { 0.0 }, active: on, limit: on && limit };
-        if slot < WORDS - 1 { Word::Notch(slot, notch).pack() } else { Word::Full(full).pack() }
+        if slot < 16 { Word::Notch(slot, notch).pack() } else { Word::Full(full).pack() }
     }).collect();
     piece.hear(&volund::draw::Sound { left: &words, right: &words, rate: rate / CELL as f32 });
     piece.step(0.016);
@@ -382,12 +382,10 @@ fn room(seed: u64) -> Room {
     Room { taps, gear }
 }
 
-/// マイクとスピーカーのループを閉じて鳴らし、後半でハウリングしていた時間の割合を返す
-fn howling(room: &Room, voice: &[f32], gain_db: f32, on: bool) -> f32 {
+/// マイクとスピーカーのループを閉じて鳴らし、64サンプルごとにエンジンと平均レベルを渡す
+fn play(room: &Room, voice: &[f32], gain_db: f32, engine: &mut Engine, on: bool, mut look: impl FnMut(usize, &Engine, f32)) {
     let gain = 10.0_f32.powf(gain_db / 20.0);
-    let mut engine = Engine::new(48000.0);
-    let (mut speaker, mut air) = (vec![0.0; 16384], vec![0.0; 16384]);
-    let (mut loud, mut bad, mut all) = (0.0, 0, 0);
+    let (mut speaker, mut air, mut loud) = (vec![0.0; 16384], vec![0.0; 16384], 0.0);
     for (at, cell) in voice.as_chunks::<64>().0.iter().enumerate() {
         let mut cell: Vec<f32> = cell.iter().enumerate().map(|(k, x)| x + gain * room.taps.iter().map(|(late, h)| h * air[(at * 64 + k + 16384 - late) % 16384]).sum::<f32>()).collect();
         if on {
@@ -400,12 +398,33 @@ fn howling(room: &Room, voice: &[f32], gain_db: f32, on: bool) -> f32 {
             air[now] = room.gear.iter().enumerate().map(|(i, h)| h * speaker[(now + 16384 - i) % 16384]).sum();
             loud += (x * x - loud) * 0.0005;
         }
+        look(at, engine, loud);
+    }
+}
+
+/// 後半でハウリングしていた時間の割合
+fn howling(room: &Room, voice: &[f32], gain_db: f32, on: bool) -> f32 {
+    let (mut bad, mut all) = (0, 0);
+    play(room, voice, gain_db, &mut Engine::new(48000.0), on, |at, _, loud| {
         if at * 128 > voice.len() {
             all += 1;
             bad += u32::from(loud > 0.04);
         }
-    }
+    });
     bad as f32 / all as f32
+}
+
+/// 鳴った回数。自動ノッチが新しく−3 dBより深くなったら1回とする
+fn rings(room: &Room, voice: &[f32], gain_db: f32, kept: &Kept) -> usize {
+    let mut engine = Engine::new(48000.0);
+    engine.rehearsal.load(kept);
+    let (mut count, mut was) = (0, [false; 16]);
+    play(room, voice, gain_db, &mut engine, true, |_, engine, _| {
+        let now = engine.notches().map(|notch| notch.gr_db <= -3.0);
+        count += now.iter().zip(was).filter(|(now, was)| **now && !was).count();
+        was = now;
+    });
+    count
 }
 
 /// ハウリングが始まるゲインより6 dB上げて、止める処理がなければ鳴り続ける部屋の、過半数で鳴り続けない
@@ -454,4 +473,194 @@ fn recovers_from_broken_input() {
         assert!(last.iter().all(|x| x.abs() < 0.1), "{broken}のあと: {last:?}");
         assert_eq!(deepest(&engine), FLOOR_DB);
     }
+}
+
+// ---- ハウリング取り
+
+/// ほぼ無音の部屋でゲインを上げていき、鳴った周波数に固定ノッチを入れる
+fn rehearse(room: &Room) -> Engine {
+    let mut engine = Engine::new(48000.0);
+    engine.rehearse();
+    let (mut dice, mut speaker, mut air, mut gain_db) = (Dice(5), vec![0.0; 16384], vec![0.0; 16384], -4.0_f32);
+    let mut at = 0;
+    while engine.rehearsal.running() && gain_db < 12.0 {
+        let gain = 10.0_f32.powf(gain_db / 20.0);
+        let mut cell: Vec<f32> = (0..64).map(|k| 0.0006 * (dice.roll() * 2.0 - 1.0) + gain * room.taps.iter().map(|(late, h)| h * air[(at + k + 16384 - late) % 16384]).sum::<f32>()).collect();
+        engine.process(&mut [&mut cell], 100.0, false);
+        for (k, x) in cell.iter().enumerate() {
+            let now = (at + k) % 16384;
+            speaker[now] = x.tanh();
+            air[now] = room.gear.iter().enumerate().map(|(i, h)| h * speaker[(now + 16384 - i) % 16384]).sum();
+        }
+        at += 64;
+        gain_db += 1.5 * 64.0 / 48000.0;
+    }
+    if engine.rehearsal.running() {
+        engine.rehearse();
+    }
+    engine
+}
+
+/// 固定ノッチがあると、ハウリングが始まる音量より4 dB上げたとき、鳴る回数が半分以下になる
+#[test]
+fn rings_less_after_a_rehearsal() {
+    let counts: Vec<[usize; 2]> = std::thread::scope(|scope| {
+        let all: Vec<_> = (0..12).map(|i| scope.spawn(move || {
+            let (room, voice) = (room(i), voice(8.0, i));
+            let kept = rehearse(&room).rehearsal.kept();
+            [Kept::default(), kept].map(|kept| rings(&room, &voice, 4.0, &kept))
+        })).collect();
+        all.into_iter().map(|one| one.join().unwrap()).collect()
+    });
+    let [without, with] = [0, 1].map(|k| counts.iter().map(|one| one[k]).sum::<usize>());
+    println!("+4 dBで鳴った回数（12室）: 固定なし {without}、あり {with}");
+    assert!(without >= 12, "鳴る回数が少なすぎて、試験にならない");
+    assert!(with * 2 <= without);
+}
+
+/// 固定ノッチは、Strengthに関係なく初めの音から効き、`clear()` でも消えない。どの周波数も持ち上げない
+#[test]
+fn fixed_notches_stay() {
+    for rate in RATES {
+        let mut engine = Engine::new(rate);
+        let mut kept = Kept::default();
+        for (i, pair) in kept.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            *pair = [200.0 * 1.6_f32.powi(i as i32), -6.0 - 3.0 * (i % 3) as f32];
+        }
+        engine.rehearsal.load(&kept);
+        assert_eq!(engine.rehearsal.kept(), kept);
+        engine.clear();
+        assert_eq!(engine.rehearsal.kept(), kept);
+        // 係数が落ち着いてからのインパルス応答で、各周波数のゲインを求める
+        engine.process(&mut [&mut [0.0; 64]], 0.0, false);
+        let mut sound = vec![0.0; 16384];
+        sound[0] = 0.01;
+        let size = sound.len();
+        sound.chunks_mut(64).for_each(|cell| engine.process(&mut [cell], 0.0, false));
+        let (mut re, mut im) = (sound, vec![0.0; size]);
+        Fft::new(size).forward(&mut re, &mut im);
+        let db: Vec<f32> = (1..size / 2).map(|k| 20.0 * (re[k].hypot(im[k]) / 0.01).log10()).collect();
+        assert!(db.iter().all(|db| *db < 0.05), "{rate} Hzで持ち上がった");
+        for [hz, gr_db] in kept.as_chunks::<2>().0 {
+            let seen = db[(hz * size as f32 / rate as f32).round() as usize - 1];
+            assert!((seen - gr_db).abs() < 1.5, "{rate} Hz、{hz} Hzで{gr_db} dBのはずが{seen} dB");
+        }
+    }
+}
+
+/// 鳴った順に入れ、同じ周波数なら深くし、入らなくなったら終わる
+#[test]
+fn rehearsal_steps() {
+    let mut now = Rehearsal::default();
+    let quiet = [crate::detect::Notch::default(); 16];
+    let ring = |hz: f32| { let mut all = quiet; (all[3].hz, all[3].gr_db) = (hz, -20.0); all };
+    let hit = |now: &mut Rehearsal, hz: f32| { now.hop(&ring(hz), false, 0.004); now.hop(&quiet, false, 0.004); };
+    // 始める前と、始めたときに残っていたノッチは数えない
+    hit(&mut now, 1000.0);
+    now.toggle(&ring(500.0));
+    now.hop(&ring(500.0), false, 0.004);
+    now.hop(&quiet, false, 0.004);
+    assert_eq!((now.stage(), now.used().count()), (Stage::Running, 0));
+    // 全消去は、途中では効かない
+    hit(&mut now, 1000.0);
+    now.erase();
+    hit(&mut now, 1020.0);
+    hit(&mut now, 1000.0);
+    assert_eq!(now.kept()[..4], [1000.0, -12.0, 0.0, 0.0]);
+    hit(&mut now, 1000.0);
+    assert_eq!((now.stage(), now.kept()[1]), (Stage::Done, -12.0));
+    // 続きから足せる。8本のあとの別の周波数で終わる
+    now.toggle(&quiet);
+    (1..8).for_each(|i| hit(&mut now, 1000.0 + 500.0 * i as f32));
+    assert_eq!((now.stage(), now.used().count()), (Stage::Running, 8));
+    hit(&mut now, 9000.0);
+    assert_eq!((now.stage(), now.used().count()), (Stage::Done, 8));
+    // 知らせは10秒で消える
+    (0..2501).for_each(|_| now.hop(&quiet, false, 0.004));
+    assert_eq!(now.stage(), Stage::Idle);
+    now.erase();
+    assert_eq!(now.kept(), Kept::default());
+    // 何も鳴らずに終えたら、何も頼まない
+    now.toggle(&quiet);
+    now.toggle(&quiet);
+    assert_eq!(now.stage(), Stage::Idle);
+    // 前の固定ノッチが残っていても、今回何も鳴らなければ頼まない
+    let near = [1000.0, -12.0, 1040.0, -6.0];
+    let mut kept = Kept::default();
+    kept[..4].copy_from_slice(&near);
+    now.load(&kept);
+    now.toggle(&quiet);
+    now.toggle(&quiet);
+    assert_eq!(now.stage(), Stage::Idle);
+    // 近い固定ノッチが2本あれば、いちばん近いほうを深くする
+    now.toggle(&quiet);
+    hit(&mut now, 1029.0);
+    assert_eq!((now.stage(), &now.kept()[..4]), (Stage::Running, &[1000.0, -12.0, 1040.0, -9.0][..]));
+    now.toggle(&quiet);
+    assert_eq!(now.stage(), Stage::Done);
+    now.erase();
+    // 止め忘れは3分で終わる。Mute中は数えない
+    now.toggle(&quiet);
+    (0..200).for_each(|_| now.hop(&quiet, true, 1.0));
+    assert!(now.running());
+    (0..180).for_each(|_| now.hop(&quiet, false, 1.0));
+    assert!(!now.running());
+    // 壊れた数は読み込まない
+    let mut broken = Kept::default();
+    broken[..6].copy_from_slice(&[f32::NAN, -6.0, 1000.0, 6.0, 800.0, -90.0]);
+    now.load(&broken);
+    assert_eq!(now.used().copied().collect::<Vec<_>>(), [Fixed { hz: 800.0, gr_db: -12.0 }]);
+}
+
+/// 自動ノッチが戻りきる前に鳴り直しても、固定ノッチを深くする
+#[test]
+fn rehearsal_counts_a_ring_during_the_release() {
+    let mut engine = Engine::new(48000.0);
+    engine.rehearse();
+    for (loud, seconds) in [(0.1, 0.4), (0.0, 0.5), (0.1, 0.4)] {
+        let mut sound: Vec<f32> = (0..(48000.0 * seconds) as usize).map(|i| loud * (TAU * 1000.0 * i as f32 / 48000.0).sin()).collect();
+        sound.chunks_mut(64).for_each(|cell| engine.process(&mut [cell], 100.0, false));
+    }
+    assert_eq!(engine.rehearsal.kept()[1], -9.0);
+}
+
+/// Strengthが0 %でも、ハウリング取りの間は止める
+#[test]
+fn rehearsal_ignores_the_strength() {
+    let mut engine = Engine::new(48000.0);
+    engine.rehearse();
+    let mut sound: Vec<f32> = (0..24000).map(|i| 0.1 * (TAU * 1000.0 * i as f32 / 48000.0).sin()).collect();
+    sound.chunks_mut(64).for_each(|cell| engine.process(&mut [cell], 0.0, false));
+    let most = sound[20000..].iter().fold(0.0_f32, |most, x| most.max(x.abs()));
+    assert!(most < 0.01, "出力が{most}");
+}
+
+#[test]
+fn rehearsal_news_survives_the_trip() {
+    for slot in 0..8 {
+        for gr_db in [0.0, -6.0, -9.0, -12.0] {
+            let hz = if gr_db < 0.0 { 3350.0 } else { 0.0 };
+            let Word::Fixed(back, fixed) = Word::unpack(Word::Fixed(slot, Fixed { hz, gr_db }).pack()) else { panic!("固定ノッチのはず") };
+            assert_eq!((back, fixed.gr_db), (slot, gr_db));
+            assert!((fixed.hz - hz).abs() <= hz * 0.001);
+        }
+    }
+    for stage in [Stage::Idle, Stage::Running, Stage::Done] {
+        assert_eq!(Word::unpack(Word::Stage(stage).pack()), Word::Stage(stage));
+    }
+}
+
+#[test]
+fn status_guides_the_rehearsal() {
+    let mut piece = crate::parts::curve(&[]);
+    let mut say = |words: &[Word]| {
+        let words: Vec<f32> = words.iter().map(|word| word.pack()).collect();
+        piece.hear(&volund::draw::Sound { left: &words, right: &words, rate: 1500.0 });
+        piece.step(0.016);
+        piece.says()
+    };
+    assert!(say(&[Word::Stage(Stage::Running)]).contains("ゆっくり上げて"));
+    let text = say(&[Word::Fixed(0, Fixed { hz: 800.0, gr_db: -6.0 }), Word::Stage(Stage::Done)]);
+    assert!(text.contains("固定ノッチ1本") && text.contains("6 dB下げて"), "{text}");
+    assert_eq!(say(&[Word::Stage(Stage::Idle)]), "ハウリング未検出");
 }

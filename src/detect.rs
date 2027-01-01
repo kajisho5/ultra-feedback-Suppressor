@@ -17,6 +17,10 @@ const HUM_LOUD: f32 = -20.0;
 const HUM_GROWN: f32 = 6.0;
 /// 育ったかどうかは、窓が音で埋まったあとの、この時間から測る（秒）
 const SETTLED: f32 = 0.05;
+/// 自動ノッチがこれより深くなったら、鳴ったとみなす（dB）
+const RANG: f32 = -3.0;
+/// ハウリング取りの間の、ホールド（秒）とリリース（dB/s）。固定ノッチだけで足りるかを早く確かめるため、すぐに戻す
+const QUICK: (f32, f32) = (0.3, 60.0);
 /// 空きノッチがなかったことを、画面に出し続ける時間（秒）
 const FULL: f32 = 0.5;
 
@@ -194,8 +198,11 @@ impl Detector {
     }
 
     /// `db` は0〜ナイキストの、ビンごとのレベル（dBFS）。
-    /// `muted` の間はループが切れているので、ハウリングは起きず、止まったかどうかも分からない。ノッチをそのまま保つ
-    pub fn hop(&mut self, db: &[f32], muted: bool) {
+    /// `muted` の間はループが切れているので、ハウリングは起きず、止まったかどうかも分からない。ノッチをそのまま保つ。
+    /// `quick` はハウリング取りの間か
+    pub fn hop(&mut self, db: &[f32], muted: bool, quick: bool) {
+        let (hold, release) = if quick { QUICK } else { (self.tuning.hold, self.tuning.release) };
+        let tuning = Tuning { hold, release, ..self.tuning };
         // sums[i] は db[0..i] の和
         let mut sum = 0.0;
         for (to, x) in self.sums.iter_mut().zip(db) {
@@ -222,7 +229,7 @@ impl Detector {
                     *howl = None;
                 }
             }
-            notch.go(howling, self.seconds, &self.tuning);
+            notch.go(howling, self.seconds, &tuning);
         }
         self.full = (self.full - self.seconds).max(0.0);
         for (hz, track) in howls.into_iter().zip(&self.tracks) {
@@ -233,7 +240,7 @@ impl Detector {
                 break;
             };
             *free = Notch { hz, ..Notch::default() };
-            free.go(true, self.seconds, &self.tuning);
+            free.go(true, self.seconds, &tuning);
         }
     }
 
@@ -317,6 +324,11 @@ impl Detector {
 }
 
 impl Notch {
+    /// 鳴っているか。戻る途中で鳴り直したときも数えられるように、リリース中は鳴っていないとみなす
+    pub fn rings(&self) -> bool {
+        self.gr_db <= RANG && self.phase != Phase::Release
+    }
+
     fn go(&mut self, howling: bool, seconds: f32, t: &Tuning) {
         self.waited = if howling { 0.0 } else { self.waited + seconds };
         let event = if howling {
