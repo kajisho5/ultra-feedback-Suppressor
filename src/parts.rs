@@ -1,4 +1,4 @@
-//! 画面の部品：縦線のアナライザー、重ねて描くEQカーブ、Strength、Output、Mute（docs/DESIGN.md 7章）
+//! 画面の部品：縦線のアナライザー、重ねて描くEQカーブ、Strength、Output（docs/DESIGN.md 7章）
 
 use crate::bank::{warp, power};
 use crate::detect::MOST;
@@ -6,7 +6,7 @@ use crate::fft::{Fft, hann, pair_power};
 use crate::layout::Layout;
 use crate::shape::spread;
 use crate::solve::Solver;
-use crate::telemetry::{Notch, unpack};
+use crate::telemetry::{Notch, Word};
 use volund::draw::*;
 
 const WIDE: f32 = 720.0;
@@ -189,8 +189,6 @@ impl Piece for Analyzer {
 /// 縦線1本につきいくつの点で描くか
 const FINE: usize = 4;
 const POINTS: usize = (BARS - 1) * FINE + 1;
-/// これより浅いノッチは、数えず、ラベルも出さない
-const NAMED: f32 = -3.0;
 /// 同じノッチの値がこれより長く続いたら、処理が止まっている（Bypassか無音）とみなす
 const STALE: f32 = 0.1;
 
@@ -198,6 +196,7 @@ struct Curve {
     rate: f32,
     tools: Option<(Layout, Solver)>,
     notches: [Notch; MOST],
+    full: bool, // 空きノッチがない
     last: f32,
     quiet: f32, // 値が変わらなくなってからの時間（秒）
     seen: Vec<f32>, // 描いているベルの深さ
@@ -206,21 +205,25 @@ struct Curve {
 }
 
 pub fn curve(_: &[Knob]) -> Box<dyn Piece> {
-    Box::new(Curve { rate: 0.0, tools: None, notches: Default::default(), last: f32::NAN, quiet: 0.0, seen: Vec::new(), line: vec![0.0; POINTS], warps: Vec::new() })
+    Box::new(Curve { rate: 0.0, tools: None, notches: Default::default(), full: false, last: f32::NAN, quiet: 0.0, seen: Vec::new(), line: vec![0.0; POINTS], warps: Vec::new() })
 }
 
 impl Curve {
     fn shown(&self) -> impl Iterator<Item = &Notch> {
-        self.notches.iter().filter(|notch| notch.gr_db <= NAMED)
+        self.notches.iter().filter(|notch| notch.active)
     }
     fn limit(&self) -> Option<&Notch> {
         self.shown().filter(|notch| notch.limit).min_by(|a, b| a.gr_db.total_cmp(&b.gr_db))
     }
+    /// 人がchフェーダーを下げる必要がある
+    fn alarm(&self) -> bool {
+        self.limit().is_some() || self.full || self.shown().count() == MOST
+    }
     fn status(&self) -> String {
         match (self.limit(), self.shown().count()) {
             (Some(notch), _) => format!("{} がGR上限に到達　chフェーダーを下げてください", name(notch.hz)),
+            (None, _) if self.alarm() => format!("ノッチ{MOST}か所をすべて使用中　chフェーダーを下げてください"),
             (None, 0) => "ハウリング未検出".into(),
-            (None, MOST) => format!("ノッチ{MOST}か所をすべて使用中　chフェーダーを下げてください"),
             (None, count) => format!("{count} か所を抑制中"),
         }
     }
@@ -244,15 +247,20 @@ impl Piece for Curve {
             self.rate = rate;
             let layout = Layout::new(f64::from(rate));
             self.seen = vec![0.0; layout.len()];
+            self.line.fill(0.0);
+            (self.notches, self.full) = Default::default();
             self.warps = (0..POINTS).map(|i| warp(hz_of(i as f32 / FINE as f32).min(rate * 0.499), rate)).collect();
             self.tools = Some((layout.clone(), Solver::new(&layout, f64::from(rate))));
         }
         for word in sound.left {
-            if *word != self.last {
+            // 処理が止まっている間（Bypassなど）は、NaNが届く
+            if !word.is_nan() && *word != self.last {
                 self.last = *word;
                 self.quiet = 0.0;
-                let (slot, notch) = unpack(*word);
-                self.notches[slot] = notch;
+                match Word::unpack(*word) {
+                    Word::Notch(slot, notch) => self.notches[slot] = notch,
+                    Word::Full(full) => self.full = full,
+                }
             }
         }
     }
@@ -260,7 +268,7 @@ impl Piece for Curve {
     fn step(&mut self, seconds: f32) -> bool {
         self.quiet += seconds;
         if self.quiet > STALE {
-            self.notches = Default::default();
+            (self.notches, self.full) = Default::default();
         }
         let Some((layout, solver)) = &mut self.tools else { return false };
         let mut goal = vec![0.0; layout.len()];
@@ -291,10 +299,8 @@ impl Piece for Curve {
     }
 
     fn draw(&self, to: &mut Sheet) {
-        let limit = self.limit();
         let tone = match self.shown().count() {
-            _ if limit.is_some() => ALARM,
-            MOST => ALARM,
+            _ if self.alarm() => ALARM,
             0 => SOFT,
             _ => INK,
         };
@@ -465,71 +471,5 @@ impl Piece for Meter {
     }
     fn says(&self) -> String {
         format!("Output {:.1} dB", self.top)
-    }
-}
-
-// ---- Mute
-
-const PAD: (f32, f32) = (188.0, 100.0);
-
-struct Switch {
-    knob: Knob,
-    on: f32,
-    seen: Spring,
-}
-
-pub fn mute(knobs: &[Knob]) -> Box<dyn Piece> {
-    Box::new(Switch { knob: knobs[0], on: 0.0, seen: Spring::new(0.0) })
-}
-
-impl Piece for Switch {
-    fn size(&self) -> (f32, f32) {
-        PAD
-    }
-    fn grabs(&self, _: Point) -> bool {
-        true
-    }
-    /// 離すのを待たず、押した瞬間に切り替える
-    fn touch(&mut self, touch: &Touch) {
-        if touch.phase == Phase::Down {
-            self.on = 1.0 - self.on;
-        }
-    }
-    fn key(&mut self, key: Key, _: bool) -> bool {
-        self.on = match key {
-            Key::Right | Key::Up | Key::End => 1.0,
-            Key::Left | Key::Down | Key::Home => 0.0,
-            _ => return false,
-        };
-        true
-    }
-    fn set(&mut self, values: &[f32]) {
-        self.on = values[0].round();
-    }
-    fn values(&self) -> &[f32] {
-        std::slice::from_ref(&self.on)
-    }
-    fn step(&mut self, seconds: f32) -> bool {
-        self.seen.go(self.on, 0.02, 0.002, seconds)
-    }
-    /// 入っている間は、白黒を反転する
-    fn draw(&self, to: &mut Sheet) {
-        let area = Area::of(0.0, 0.0, PAD.0, PAD.1);
-        to.frame(area, THIN, FAINT);
-        let on = self.seen.at.clamp(0.0, 1.0);
-        if on > 0.0 {
-            to.block(area, INK.times(on));
-        }
-        let ink = if on > 0.5 { GROUND } else { INK };
-        let mid = at(PAD.0 * 0.5, 40.0);
-        to.path((0..=48).map(|i| {
-            let (sin, cos) = (0.55 + (std::f32::consts::TAU - 1.1) * i as f32 / 48.0).sin_cos();
-            at(mid.x + 15.0 * sin, mid.y - 15.0 * cos)
-        }), 2.4, ink);
-        to.line(at(mid.x, mid.y - 18.0), at(mid.x, mid.y - 2.0), 2.4, ink);
-        to.text(if self.on > 0.5 { "Mute On" } else { self.knob.name() }, at(mid.x, 82.0), TITLE, ink, Side::Middle);
-    }
-    fn says(&self) -> String {
-        format!("{} {}", self.knob.name(), self.knob.text(self.on))
     }
 }

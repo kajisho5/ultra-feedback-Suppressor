@@ -48,10 +48,17 @@ impl Effect for Suppressor {
     fn control(&mut self, p: &Params, cx: &Context) {
         self.goal = if p.mute == Mute::On { 0.0 } else { 1.0 };
         let Some(engine) = &self.engine else { return };
-        let notch = &engine.notches()[self.slot];
-        let shown = telemetry::Notch { hz: notch.hz, gr_db: shape::strength(notch.gr_db, p.strength.now()), limit: notch.limit };
-        cx.show(&p.notches, telemetry::pack(self.slot, &shown));
-        self.slot = (self.slot + 1) % detect::MOST;
+        let word = match engine.notches().get(self.slot) {
+            Some(notch) => telemetry::Word::Notch(self.slot, telemetry::Notch {
+                hz: notch.hz,
+                gr_db: shape::strength(notch.gr_db, p.strength.now()),
+                active: notch.gr_db <= telemetry::ACTIVE,
+                limit: notch.limit,
+            }),
+            None => telemetry::Word::Full(engine.full()),
+        };
+        cx.show(&p.notches, word.pack());
+        self.slot = (self.slot + 1) % telemetry::WORDS;
     }
 
     fn process(&mut self, p: &Params, b: &mut Block) {
@@ -60,11 +67,11 @@ impl Effect for Suppressor {
             output.copy_from_slice(input);
         }
         let Some(engine) = &mut self.engine else { return };
-        let (rate, frames) = (b.rate(), b.frames());
+        let (rate, frames, muted) = (b.rate(), b.frames(), self.goal == 0.0);
         if let Some((_, [left, right])) = b.stereo() {
-            engine.process(&mut [left, right], p.strength.now());
+            engine.process(&mut [left, right], p.strength.now(), muted);
         } else {
-            engine.process(&mut [b.output(0)], p.strength.now());
+            engine.process(&mut [b.output(0)], p.strength.now(), muted);
         }
         if self.open == 1.0 && self.goal == 1.0 {
             return;

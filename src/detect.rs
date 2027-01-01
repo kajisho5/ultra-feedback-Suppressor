@@ -9,6 +9,22 @@ const TRACKS: usize = 48;
 /// これより低い周波数は調べない。電源ハム（50、60 Hz）を避ける
 const LOWEST: f32 = 70.0;
 
+/// 電源ハムの倍音とみなす範囲（Hz）と、上限の周波数
+const HUM: (f32, f32) = (2.5, 620.0);
+/// ハムの倍音の周波数でも、これより大きければハムとみなさない（dBFS）
+const HUM_LOUD: f32 = -20.0;
+/// ハムの倍音の周波数では、これだけ育ったものだけに新しいノッチを入れる（dB）
+const HUM_GROWN: f32 = 6.0;
+/// 育ったかどうかは、窓が音で埋まったあとの、この時間から測る（秒）
+const SETTLED: f32 = 0.05;
+/// 空きノッチがなかったことを、画面に出し続ける時間（秒）
+const FULL: f32 = 0.5;
+
+/// 50、60 Hzの整数倍か
+fn on_hum(hz: f32) -> bool {
+    hz < HUM.1 && [50.0, 60.0].iter().any(|base| (hz - (hz / base).round() * base).abs() < HUM.0)
+}
+
 /// 検出条件とノッチの動き。値の決め方は docs/DESIGN.md 4.3
 #[derive(Clone, Copy, Debug)]
 pub struct Tuning {
@@ -109,6 +125,7 @@ struct Track {
     used: bool,
     bin: f32,
     level: f32,
+    first: f32,  // 追い始めのレベル
     slope: f32,  // dB/s
     wander: f32, // 揺れの2乗平均（ビン）
     age: f32,    // 続いた時間（秒）
@@ -133,6 +150,7 @@ pub struct Detector {
     sums: Vec<f32>,
     peaks: Vec<Peak>,
     ends: (usize, usize),
+    full: f32, // 空きノッチがなかったことを知らせる残り時間（秒）
 }
 
 impl Detector {
@@ -150,12 +168,19 @@ impl Detector {
             sums: vec![0.0; size / 2 + 1],
             peaks: Vec::with_capacity(size / 4),
             ends: (((LOWEST / bin_hz) as usize).max(2), last.min(size / 2 - 3)),
+            full: 0.0,
         }
     }
 
     pub fn clear(&mut self) {
         self.notches = Default::default();
         self.tracks.fill(Track::default());
+        self.full = 0.0;
+    }
+
+    /// 空きノッチがなく、止められないハウリングがある
+    pub fn full(&self) -> bool {
+        self.full > 0.0
     }
 
     /// `i` 番目のビンが、周囲の平均（±約1/2 oct）よりどれだけ高いか
@@ -168,8 +193,9 @@ impl Detector {
         db[i] - around / (c - a + b - d).max(1) as f32
     }
 
-    /// `db` は0〜ナイキストの、ビンごとのレベル（dBFS）
-    pub fn hop(&mut self, db: &[f32]) {
+    /// `db` は0〜ナイキストの、ビンごとのレベル（dBFS）。
+    /// `muted` の間はループが切れてハウリングが見えないので、ノッチを戻さない
+    pub fn hop(&mut self, db: &[f32], muted: bool) {
         // sums[i] は db[0..i] の和
         let mut sum = 0.0;
         for (to, x) in self.sums.iter_mut().zip(db) {
@@ -191,13 +217,18 @@ impl Detector {
                     *howl = None;
                 }
             }
-            notch.go(howling, self.seconds, &self.tuning);
+            notch.go(howling, muted, self.seconds, &self.tuning);
         }
-        for hz in howls.into_iter().flatten() {
+        self.full = (self.full - self.seconds).max(0.0);
+        for (hz, track) in howls.into_iter().zip(&self.tracks) {
+            let Some(hz) = hz.filter(|hz| !(on_hum(*hz) && track.level < HUM_LOUD && track.level < track.first + HUM_GROWN)) else { continue };
             // 空きがなければ、いちばん戻りかけているノッチを使い回す
-            let Some(free) = self.notches.iter_mut().filter(|n| matches!(n.phase, Phase::Idle | Phase::Release)).max_by(|a, b| a.gr_db.total_cmp(&b.gr_db)) else { break };
+            let Some(free) = self.notches.iter_mut().filter(|n| matches!(n.phase, Phase::Idle | Phase::Release)).max_by(|a, b| a.gr_db.total_cmp(&b.gr_db)) else {
+                self.full = FULL;
+                break;
+            };
             *free = Notch { hz, ..Notch::default() };
-            free.go(true, self.seconds, &self.tuning);
+            free.go(true, muted, self.seconds, &self.tuning);
         }
     }
 
@@ -266,20 +297,24 @@ impl Detector {
             track.slope += ((peak.level - track.level) / seconds - track.slope) * quick;
             track.tonal += (f32::from(u8::from(peak.tonal)) - track.tonal) * quick;
             track.level = peak.level;
+            if track.age < SETTLED {
+                track.first = peak.level;
+            }
             track.bin += off * (seconds / 0.05).min(1.0);
         }
         // 残ったピークは、強い順に新しく追う
         for track in self.tracks.iter_mut().filter(|track| !track.used) {
             let Some(at) = (0..self.peaks.len()).max_by(|a, b| self.peaks[*a].level.total_cmp(&self.peaks[*b].level)) else { break };
             let peak = self.peaks.swap_remove(at);
-            *track = Track { used: true, bin: peak.bin, level: peak.level, tonal: f32::from(u8::from(peak.tonal)), ..Track::default() };
+            *track = Track { used: true, bin: peak.bin, level: peak.level, first: peak.level, tonal: f32::from(u8::from(peak.tonal)), ..Track::default() };
         }
     }
 }
 
 impl Notch {
-    fn go(&mut self, howling: bool, seconds: f32, t: &Tuning) {
-        self.waited = if howling { 0.0 } else { self.waited + seconds };
+    fn go(&mut self, howling: bool, muted: bool, seconds: f32, t: &Tuning) {
+        let passed = if muted { 0.0 } else { seconds };
+        self.waited = if howling { 0.0 } else { self.waited + passed };
         let event = if howling {
             Event::Howling
         } else if self.phase == Phase::Release && self.gr_db >= 0.0 {
@@ -292,7 +327,7 @@ impl Notch {
         self.phase = next(self.phase, event);
         match self.phase {
             Phase::Attack => self.gr_db = (self.gr_db - t.attack * seconds).max(FLOOR_DB),
-            Phase::Release => self.gr_db = (self.gr_db + t.release * seconds).min(0.0),
+            Phase::Release => self.gr_db = (self.gr_db + t.release * passed).min(0.0),
             Phase::Idle | Phase::Hold => {}
         }
         self.stuck = if howling && self.gr_db <= FLOOR_DB { self.stuck + seconds } else { 0.0 };

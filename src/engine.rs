@@ -59,6 +59,11 @@ impl Engine {
         &self.detector.notches
     }
 
+    /// 空きノッチがなく、止められないハウリングがある
+    pub fn full(&self) -> bool {
+        self.detector.full()
+    }
+
     /// 始めの状態に戻す
     pub fn clear(&mut self) {
         self.bank.clear();
@@ -69,8 +74,8 @@ impl Engine {
         (self.place, self.count) = (0, 0);
     }
 
-    /// `sound` は1chか2ch。長さは自由。`amount` はStrength（%）
-    pub fn process(&mut self, sound: &mut [&mut [f32]], amount: f32) {
+    /// `sound` は1chか2ch。長さは自由。`amount` はStrength（%）、`muted` は後段で音を止めているか
+    pub fn process(&mut self, sound: &mut [&mut [f32]], amount: f32, muted: bool) {
         let all = sound.first().map_or(0, |one| one.len());
         let mut done = 0;
         while done < all {
@@ -95,12 +100,12 @@ impl Engine {
             self.count += n;
             if self.count == self.hop {
                 self.count = 0;
-                self.listen(amount);
+                self.listen(amount, muted);
             }
         }
     }
 
-    fn listen(&mut self, amount: f32) {
+    fn listen(&mut self, amount: f32, muted: bool) {
         let n = self.window.len();
         for (to, ring) in [&mut self.re, &mut self.im].into_iter().zip(&self.ring) {
             let (new, old) = ring.split_at(self.place);
@@ -121,7 +126,7 @@ impl Engine {
             self.clear();
             return;
         }
-        self.detector.hop(&self.db);
+        self.detector.hop(&self.db, muted);
         self.goal.fill(0.0);
         for notch in self.detector.notches.iter().filter(|notch| notch.gr_db < 0.0) {
             spread(&self.layout, notch.hz, strength(notch.gr_db, amount), &mut self.goal);

@@ -32,6 +32,7 @@ id      = "mute"
 name    = "Mute"
 help    = "出力を止める。ハウリングが止まらないときに使う"
 steps   = ["Off", "On"]
+look    = "power"
 default = "Off"
 
 [[readout]]
@@ -89,6 +90,6 @@ readout = "out"
 at      = [28, 455]
 
 [[place]]
-own    = "parts::mute"
-params = ["mute"]
-at     = [504, 404]
+id    = "mute" # 二度押しでも必ず切り替わる、volund標準のスイッチ
+at    = [504, 404]
+scale = 1.9

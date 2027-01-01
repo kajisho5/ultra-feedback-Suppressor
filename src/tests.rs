@@ -7,7 +7,7 @@ use crate::fft::Fft;
 use crate::layout::{Layout, MOST};
 use crate::shape::{FLOOR_DB, strength};
 use crate::solve::Solver;
-use crate::telemetry::{Notch, pack, unpack};
+use crate::telemetry::{Notch, WORDS, Word};
 use std::f32::consts::TAU;
 
 const RATES: [f64; 7] = [22050.0, 32000.0, 44100.0, 48000.0, 88200.0, 96000.0, 192000.0];
@@ -127,12 +127,55 @@ fn every_state_and_event() {
 #[test]
 fn telemetry_survives_the_trip() {
     for slot in 0..16 {
-        for (hz, gr_db, limit) in [(20.0, 0.0, false), (2513.0, -21.25, false), (19990.0, -30.0, true)] {
-            let (back, notch) = unpack(pack(slot, &Notch { hz, gr_db, limit }));
-            assert_eq!((back, notch.gr_db, notch.limit), (slot, gr_db, limit));
+        for (hz, gr_db, active, limit) in [(20.0, 0.0, false, false), (2513.0, -21.25, true, false), (440.0, 0.0, true, true), (19990.0, -30.0, true, true)] {
+            let Word::Notch(back, notch) = Word::unpack(Word::Notch(slot, Notch { hz, gr_db, active, limit }).pack()) else { panic!("ノッチのはず") };
+            assert_eq!((back, notch.gr_db, notch.active, notch.limit), (slot, gr_db, active, limit));
             assert!((notch.hz / hz - 1.0).abs() < 0.001);
         }
     }
+    for full in [false, true] {
+        assert_eq!(Word::unpack(Word::Full(full).pack()), Word::Full(full));
+    }
+}
+
+// ---- 画面
+
+/// ノッチ `count` 個の状態を一巡ぶん送り、表示を返す
+fn status(piece: &mut dyn volund::draw::Piece, rate: f32, count: usize, gr_db: f32, limit: bool, full: bool) -> String {
+    let words: Vec<f32> = (0..WORDS).map(|slot| {
+        let on = slot < count;
+        let notch = Notch { hz: 500.0 + 300.0 * slot as f32, gr_db: if on { gr_db } else { 0.0 }, active: on, limit: on && limit };
+        if slot < WORDS - 1 { Word::Notch(slot, notch).pack() } else { Word::Full(full).pack() }
+    }).collect();
+    piece.hear(&volund::draw::Sound { left: &words, right: &words, rate: rate / CELL as f32 });
+    piece.step(0.016);
+    piece.says()
+}
+
+#[test]
+fn status_tells_when_to_lower_the_fader() {
+    let mut piece = crate::parts::curve(&[]);
+    let mut say = |count, gr_db, limit, full| status(&mut *piece, 48000.0, count, gr_db, limit, full);
+    assert_eq!(say(0, 0.0, false, false), "ハウリング未検出");
+    assert_eq!(say(2, -12.0, false, false), "2 か所を抑制中");
+    // Strengthが低く、GRが浅くても、検出とGR上限は伝える
+    assert_eq!(say(1, -0.5, false, false), "1 か所を抑制中");
+    assert!(say(1, -0.5, true, false).contains("GR上限"));
+    assert!(say(15, -12.0, false, true).contains("すべて使用中"));
+    assert!(say(16, -12.0, false, false).contains("すべて使用中"));
+}
+
+/// Bypassの間はNaNが届く。前のノッチを表示し続けない
+#[test]
+fn display_clears_while_bypassed() {
+    let mut piece = crate::parts::curve(&[]);
+    assert!(status(&mut *piece, 48000.0, 1, -30.0, true, false).contains("GR上限"));
+    for _ in 0..30 {
+        let words = [f32::NAN; 24];
+        piece.hear(&volund::draw::Sound { left: &words, right: &words, rate: 1500.0 });
+        piece.step(0.016);
+    }
+    assert_eq!(piece.says(), "ハウリング未検出");
 }
 
 // ---- 検出器
@@ -175,7 +218,7 @@ fn catches_a_howl_quickly() {
                 let howl = if n > begin as f32 { (200.0 * (n - begin as f32) / 48000.0 - 50.0).min(-12.0) } else { -200.0 };
                 x + 10.0_f32.powf(howl / 20.0) * (TAU * hz * n / 48000.0).sin()
             }).collect();
-            engine.process(&mut [&mut cell], 100.0);
+            engine.process(&mut [&mut cell], 100.0, false);
             if deepest(&engine) <= -10.0 {
                 let notch = engine.notches().iter().min_by(|a, b| a.gr_db.total_cmp(&b.gr_db)).unwrap();
                 assert!((notch.hz / hz - 1.0).abs() < 0.02, "{hz} Hzのはずが{} Hz", notch.hz);
@@ -195,24 +238,87 @@ fn leaves_speech_alone() {
         let mut engine = Engine::new(48000.0);
         let dry = voice(10.0, seed);
         let mut wet = dry.clone();
-        wet.chunks_mut(64).for_each(|cell| engine.process(&mut [cell], 100.0));
+        wet.chunks_mut(64).for_each(|cell| engine.process(&mut [cell], 100.0, false));
         assert!(dry == wet, "話し声{seed}の音が変わった");
     }
 }
 
-/// 電源ハムはカットしない
+/// 電源ハムは、倍音があってもカットしない
 #[test]
 fn leaves_mains_hum_alone() {
+    let series = |base: f64, parts: &[(f64, f64)]| parts.iter().map(|(n, loud)| (base * n, *loud)).collect::<Vec<_>>();
+    let mut hums = Vec::new();
+    for base in [50.0, 60.0] {
+        for n in [1.0, 2.0, 3.0, 4.0, 6.0] {
+            hums.push(series(base, &[(n, 0.05)]));
+        }
+        hums.push(series(base, &[(1.0, 0.05), (2.0, 0.03), (3.0, 0.02), (4.0, 0.012), (5.0, 0.01), (6.0, 0.006)]));
+        hums.push(series(base, &[(2.0, 0.04), (4.0, 0.02), (6.0, 0.01), (8.0, 0.006)]));
+    }
     for rate in [44100.0, 48000.0, 96000.0] {
-        for hz in [50.0, 60.0] {
-            let mut engine = Engine::new(rate);
-            for i in 0..2000 {
-                let mut cell: Vec<f32> = (0..64).map(|k| 0.05 * (std::f64::consts::TAU * hz * f64::from(i * 64 + k) / rate).sin() as f32).collect();
-                engine.process(&mut [&mut cell], 100.0);
+        for hum in &hums {
+            let (mut engine, mut dice) = (Engine::new(rate), Dice(3));
+            for i in 0..3000 {
+                let mut cell: Vec<f32> = (0..64).map(|k| {
+                    let t = f64::from(i * 64 + k) / rate;
+                    let tone: f64 = hum.iter().map(|(hz, loud)| loud * (std::f64::consts::TAU * hz * t).sin()).sum();
+                    tone as f32 + 0.0005 * (dice.roll() - 0.5)
+                }).collect();
+                engine.process(&mut [&mut cell], 100.0, false);
+                assert_eq!(deepest(&engine), 0.0, "{rate} Hzで、ハム {hum:?} をカットした");
             }
-            assert_eq!(deepest(&engine), 0.0, "{rate} Hzで、{hz} Hzのハムをカットした");
         }
     }
+}
+
+/// ハムの倍音と同じ周波数でも、育っていくハウリングは捕まえる
+#[test]
+fn catches_a_howl_on_a_hum_frequency() {
+    for hz in [120.0, 150.0, 300.0] {
+        let mut engine = Engine::new(48000.0);
+        for i in 0..1500 {
+            let mut cell: Vec<f32> = (0..64).map(|k| {
+                let n = (i * 64 + k) as f32;
+                10.0_f32.powf((60.0 * n / 48000.0 - 70.0).min(-12.0) / 20.0) * (TAU * hz * (n % 48000.0) / 48000.0).sin()
+            }).collect();
+            engine.process(&mut [&mut cell], 100.0, false);
+        }
+        assert_eq!(deepest(&engine), FLOOR_DB, "{hz} Hz");
+    }
+}
+
+/// Mute中はループが切れてハウリングが見えないが、解除した瞬間に鳴り直さないよう、ノッチを保つ
+#[test]
+fn keeps_notches_while_muted() {
+    let mut engine = Engine::new(48000.0);
+    let mut run = |cells: usize, loud: f32, muted: bool| {
+        for i in 0..cells {
+            let mut cell: Vec<f32> = (0..64).map(|k| loud * (TAU * 2500.0 * ((i * 64 + k) % 48000) as f32 / 48000.0).sin()).collect();
+            engine.process(&mut [&mut cell], 100.0, muted);
+        }
+        deepest(&engine)
+    };
+    assert_eq!(run(750, 0.2, false), FLOOR_DB);
+    assert_eq!(run(7500, 0.0, true), FLOOR_DB);
+    assert_eq!(run(4500, 0.0, false), 0.0);
+}
+
+/// 17か所目のハウリングが来て、空きノッチがなければ知らせる
+#[test]
+fn tells_when_no_notch_is_free() {
+    let mut engine = Engine::new(48000.0);
+    let mut run = |count: i32| {
+        for i in 0..1500 {
+            let mut cell: Vec<f32> = (0..64).map(|k| {
+                let t = f64::from(i * 64 + k) / 48000.0;
+                (0..count).map(|n| 0.03 * (std::f64::consts::TAU * (700.0 + 1000.0 * f64::from(n)) * t).sin()).sum::<f64>() as f32
+            }).collect();
+            engine.process(&mut [&mut cell], 100.0, false);
+        }
+        engine.full()
+    };
+    assert!(!run(12));
+    assert!(run(18));
 }
 
 /// ハウリングが止まれば、ホールドとリリースを経て0 dBへ戻る
@@ -222,7 +328,7 @@ fn lets_go_after_the_howl() {
     let mut run = |from: f32, to: f32, loud: f32| {
         for i in (from * 750.0) as usize..(to * 750.0) as usize {
             let mut cell: Vec<f32> = (0..64).map(|k| loud * (TAU * 2500.0 * ((i * 64 + k) % 48000) as f32 / 48000.0).sin()).collect();
-            engine.process(&mut [&mut cell], 100.0);
+            engine.process(&mut [&mut cell], 100.0, false);
         }
         (deepest(&engine), engine.notches().iter().any(|notch| notch.limit))
     };
@@ -283,7 +389,7 @@ fn howling(room: &Room, voice: &[f32], gain_db: f32, on: bool) -> f32 {
     for (at, cell) in voice.as_chunks::<64>().0.iter().enumerate() {
         let mut cell: Vec<f32> = cell.iter().enumerate().map(|(k, x)| x + gain * room.taps.iter().map(|(late, h)| h * air[(at * 64 + k + 16384 - late) % 16384]).sum::<f32>()).collect();
         if on {
-            engine.process(&mut [&mut cell], 100.0);
+            engine.process(&mut [&mut cell], 100.0, false);
         }
         for (k, x) in cell.iter().enumerate() {
             let x = x.tanh();
@@ -324,7 +430,7 @@ fn channels_share_the_same_notch() {
     for i in 0..750 {
         let mut left: Vec<f32> = (0..64).map(|k| 0.2 * (TAU * 1000.0 * ((i * 64 + k) % 48000) as f32 / 48000.0).sin()).collect();
         let mut right: Vec<f32> = left.iter().map(|x| x * 0.1).collect();
-        engine.process(&mut [&mut left, &mut right], 100.0);
+        engine.process(&mut [&mut left, &mut right], 100.0, false);
         last = [left, right].map(|x| x.iter().map(|x| x * x).sum::<f32>().sqrt());
     }
     assert!((last[1] / last[0] - 0.1).abs() < 0.001 && last[0] < 0.1, "{last:?}");
@@ -341,7 +447,7 @@ fn recovers_from_broken_input() {
             if i == 300 {
                 last[5] = broken;
             }
-            engine.process(&mut [&mut last], 100.0);
+            engine.process(&mut [&mut last], 100.0, false);
         }
         assert!(last.iter().all(|x| x.abs() < 0.1), "{broken}のあと: {last:?}");
         assert_eq!(deepest(&engine), FLOOR_DB);
