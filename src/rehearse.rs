@@ -1,6 +1,7 @@
 //! ハウリング取り：リハで鳴った周波数に、浅いノッチを固定する（docs/DESIGN.md 4.11）
 
 use crate::detect::{MOST, Notch};
+use crate::layout::gap_after;
 
 /// 固定ノッチの数
 pub const FIXED: usize = 8;
@@ -115,7 +116,8 @@ impl Rehearsal {
 
     /// 鳴った周波数に固定ノッチを入れるか、深くする。これ以上入れられなければ `false`
     fn catch(&mut self, hz: f32) -> bool {
-        let near = (hz * 0.03).max(25.0);
+        // 低域のノッチは狭いので、効いている幅の中だけを同じ周波数とみなす
+        let near = (hz * 0.03).max(25.0_f32.min(gap_after(f64::from(hz)) as f32));
         let apart = |fixed: &Fixed| (fixed.hz - hz).abs();
         let close = self.fixed.iter_mut().filter(|fixed| fixed.gr_db < 0.0 && apart(fixed) < near);
         if let Some(fixed) = close.min_by(|a, b| apart(a).total_cmp(&apart(b))) {
