@@ -5,7 +5,7 @@ use crate::detect::{Detector, MOST, Notch};
 use crate::fft::{Fft, hann, pair_power};
 use crate::layout::Layout;
 use crate::shape::{spread, strength};
-use crate::solve::Solver;
+use crate::solve::{SWEEPS, Solver};
 
 pub struct Engine {
     layout: Layout,
@@ -20,10 +20,15 @@ pub struct Engine {
     db: Vec<f32>,
     goal: Vec<f32>,
     from: Vec<f32>, // ホップの初めのベルの深さ
+    to: Vec<f32>,   // ホップの終わりのベルの深さ
     hop: usize,
     place: usize, // ringの次に書く所
     count: usize, // ホップの中で何サンプル進んだか
+    step: usize,  // 分析を何段まで済ませたか
 }
+
+/// パワーをdBに直す処理を、何段に分けるか
+const SLICES: usize = 4;
 
 /// ホップ長。どれも32の倍数で、約4 ms
 fn hop_of(rate: f64) -> usize {
@@ -48,10 +53,12 @@ impl Engine {
             db: vec![-120.0; size / 2 + 1],
             goal: vec![0.0; layout.len()],
             from: vec![0.0; layout.len()],
+            to: vec![0.0; layout.len()],
             layout,
             hop,
             place: 0,
             count: 0,
+            step: 0,
         }
     }
 
@@ -70,8 +77,9 @@ impl Engine {
         self.detector.clear();
         self.solver.clear();
         self.from.fill(0.0);
+        self.to.fill(0.0);
         self.ring.iter_mut().for_each(|ring| ring.fill(0.0));
-        (self.place, self.count) = (0, 0);
+        (self.place, self.count, self.step) = (0, 0, 0);
     }
 
     /// `sound` は1chか2ch。長さは自由。`amount` はStrength（%）、`muted` は後段で音を止めているか
@@ -81,8 +89,7 @@ impl Engine {
         while done < all {
             if self.count.is_multiple_of(CELL) {
                 let part = (self.count + CELL) as f32 / self.hop as f32;
-                let (from, to) = (&self.from, &self.solver.y);
-                self.bank.aim(from.iter().zip(to).map(|(a, b)| if part >= 1.0 { *b } else { a + (b - a) * part }));
+                self.bank.aim(self.from.iter().zip(&self.to).map(|(a, b)| if part >= 1.0 { *b } else { a + (b - a) * part }));
             }
             let n = (all - done).min(CELL - self.count % CELL);
             for i in 0..n {
@@ -98,40 +105,90 @@ impl Engine {
             }
             done += n;
             self.count += n;
+            if self.count.is_multiple_of(CELL) {
+                self.work(amount, muted);
+            }
             if self.count == self.hop {
                 self.count = 0;
-                self.listen(amount, muted);
+                self.step = 0;
+                self.from.copy_from_slice(&self.to);
+                self.to.copy_from_slice(&self.solver.y);
             }
         }
     }
 
-    fn listen(&mut self, amount: f32, muted: bool) {
-        let n = self.window.len();
-        for (to, ring) in [&mut self.re, &mut self.im].into_iter().zip(&self.ring) {
-            let (new, old) = ring.split_at(self.place);
-            for ((to, x), w) in to.iter_mut().zip(old.iter().chain(new)).zip(&self.window) {
-                *to = x * w;
+    /// 1ホップぶんの分析を、ホップの中の全セルへ均等に分けて進める。
+    /// 何台も並べたとき、全台の重い計算が同じ瞬間に重なって音切れするのを防ぐ
+    fn work(&mut self, amount: f32, muted: bool) {
+        let steps = self.fft.stages() + SLICES + SWEEPS + 2;
+        let until = (steps * self.count).div_ceil(self.hop);
+        while self.step < until {
+            let step = self.step;
+            self.step += 1;
+            if !self.analyze(step, amount, muted) {
+                self.clear();
+                return;
             }
-            to[n..].fill(0.0);
         }
-        self.fft.forward(&mut self.re, &mut self.im);
+    }
+
+    /// 分析の1段。NaNや無限大が届いていたら `false`
+    fn analyze(&mut self, step: usize, amount: f32, muted: bool) -> bool {
+        if step == 0 {
+            self.load();
+            return true;
+        }
+        let (step, stages) = (step - 1, self.fft.stages());
+        if step < stages {
+            self.fft.stage(step, &mut self.re, &mut self.im);
+            return true;
+        }
+        let step = step - stages;
+        if step < SLICES {
+            return self.measure(step);
+        }
+        match step - SLICES {
+            0 => {
+                self.detector.hop(&self.db, muted);
+                self.goal.fill(0.0);
+                for notch in self.detector.notches.iter().filter(|notch| notch.gr_db < 0.0) {
+                    spread(&self.layout, notch.hz, strength(notch.gr_db, amount), &mut self.goal);
+                }
+                self.solver.start(&self.goal);
+            }
+            SWEEPS.. => {
+                self.solver.sweep();
+                self.solver.finish();
+            }
+            _ => self.solver.sweep(),
+        }
+        true
+    }
+
+    /// 直近の音に窓を掛けて、FFTの入力の順に並べる
+    fn load(&mut self) {
+        let (new, old) = (self.place, self.window.len() - self.place);
+        for i in 0..self.re.len() {
+            let to = self.fft.place(i);
+            let from = if i < old { new + i } else { i - old };
+            let w = self.window.get(i).copied().unwrap_or(0.0);
+            self.re[to] = self.ring[0].get(from).map_or(0.0, |x| x * w);
+            self.im[to] = self.ring[1].get(from).map_or(0.0, |x| x * w);
+        }
+    }
+
+    /// スペクトルの `slice` 番目の部分をdBに直す。フィルターの中に残る前に捨てられるよう、NaNや無限大を見つけたら `false`
+    fn measure(&mut self, slice: usize) -> bool {
         // フルスケールのサイン波が0 dBになる係数
-        let scale = (4.0 / n as f32).powi(2);
-        for (k, db) in self.db.iter_mut().enumerate() {
+        let scale = (4.0 / self.window.len() as f32).powi(2);
+        let long = self.db.len().div_ceil(SLICES);
+        let from = slice * long;
+        let mut sound = true;
+        for (k, db) in self.db.iter_mut().enumerate().skip(from).take(long) {
             let [l, r] = pair_power(&self.re, &self.im, k);
             *db = 10.0 * ((l + r) * scale + 1.0e-12).log10();
+            sound &= db.is_finite();
         }
-        // NaNや無限大が届いたら、フィルターの中に残る前に捨てる
-        if !self.db.iter().all(|db| db.is_finite()) {
-            self.clear();
-            return;
-        }
-        self.detector.hop(&self.db, muted);
-        self.goal.fill(0.0);
-        for notch in self.detector.notches.iter().filter(|notch| notch.gr_db < 0.0) {
-            spread(&self.layout, notch.hz, strength(notch.gr_db, amount), &mut self.goal);
-        }
-        self.from.copy_from_slice(&self.solver.y);
-        self.solver.solve(&self.goal);
+        sound
     }
 }

@@ -2,6 +2,9 @@
 
 use std::f64::consts::PI;
 
+/// CPUのいちばん近いキャッシュに、余裕をもって収まる点数
+const PART: usize = 512;
+
 #[derive(Default)]
 pub struct Fft {
     turns: Vec<[f32; 2]>, // 段ごとの cos と −sin
@@ -25,8 +28,6 @@ impl Fft {
     }
 
     pub fn forward(&self, re: &mut [f32], im: &mut [f32]) {
-        let size = self.order.len();
-        assert!(re.len() == size && im.len() == size);
         for (i, &j) in self.order.iter().enumerate() {
             let j = j as usize;
             if i < j {
@@ -34,18 +35,46 @@ impl Fft {
                 im.swap(i, j);
             }
         }
-        let mut half = 1;
-        while half < size {
-            let turns = &self.turns[half..2 * half];
-            for (re, im) in re.chunks_exact_mut(2 * half).zip(im.chunks_exact_mut(2 * half)) {
-                let ((ar, br), (ai, bi)) = (re.split_at_mut(half), im.split_at_mut(half));
-                for ((((ar, br), ai), bi), [c, s]) in ar.iter_mut().zip(br).zip(ai).zip(bi).zip(turns) {
-                    let (r, i) = (*br * c - *bi * s, *br * s + *bi * c);
-                    (*br, *bi) = (*ar - r, *ai - i);
-                    (*ar, *ai) = (*ar + r, *ai + i);
-                }
+        (0..self.stages()).for_each(|stage| self.stage(stage, re, im));
+    }
+
+    /// `i` 番目の入力を置く場所
+    pub fn place(&self, i: usize) -> usize {
+        self.order[i] as usize
+    }
+
+    /// `stage()` を何回に分けて呼ぶか
+    pub fn stages(&self) -> usize {
+        let size = self.order.len();
+        let part = size.min(PART);
+        size / part + (size / part).trailing_zeros() as usize
+    }
+
+    /// 変換の一部。入力を `place()` の順に並べてから、0から `stages()` の手前まで順に全部呼ぶと終わる。
+    /// 初めは `PART` 点ずつ小さく変換し、そのあと全体をまとめる
+    pub fn stage(&self, stage: usize, re: &mut [f32], im: &mut [f32]) {
+        let size = self.order.len();
+        assert!(re.len() == size && im.len() == size);
+        let part = size.min(PART);
+        if stage < size / part {
+            let at = stage * part..(stage + 1) * part;
+            let (re, im) = (&mut re[at.clone()], &mut im[at]);
+            (0..part.trailing_zeros()).for_each(|k| self.merge(1 << k, re, im));
+        } else {
+            self.merge(part << (stage - size / part), re, im);
+        }
+    }
+
+    /// `half` 点の変換2つずつを、1つにまとめる
+    fn merge(&self, half: usize, re: &mut [f32], im: &mut [f32]) {
+        let turns = &self.turns[half..2 * half];
+        for (re, im) in re.chunks_exact_mut(2 * half).zip(im.chunks_exact_mut(2 * half)) {
+            let ((ar, br), (ai, bi)) = (re.split_at_mut(half), im.split_at_mut(half));
+            for ((((ar, br), ai), bi), [c, s]) in ar.iter_mut().zip(br).zip(ai).zip(bi).zip(turns) {
+                let (r, i) = (*br * c - *bi * s, *br * s + *bi * c);
+                (*br, *bi) = (*ar - r, *ai - i);
+                (*ar, *ai) = (*ar + r, *ai + i);
             }
-            half *= 2;
         }
     }
 }
