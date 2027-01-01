@@ -1,0 +1,239 @@
+# Linuxで各OS用をまとめてビルドし、できたファイルをそのままWindows・macOS・Linuxの実機で検査する。
+# volund.toml の version のリリースがまだなければ、macOS版をrunwayで署名・公証して検査し、mainに入ったときにリリースを作る
+name: build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUST: 1.100.1 # 1.101ではWindows用のリンクが失敗する（volundの未マージの修正待ち）
+  VOLUND: 01282bb03c2664bb5963c578b9f9d4dac9dab388 # 自前の画面部品が使えるコミット（volundのPR #75）
+  CLAP_VALIDATOR: 0.4.1
+  VST3_SDK: v3.8.0_build_66
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      new: ${{ steps.version.outputs.new }}
+      rust: ${{ env.RUST }}
+      volund: ${{ env.VOLUND }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: まだ出していないバージョンか
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' volund.toml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -qxF "v$version" <<< "$tags"; then echo "new=false"; else echo "new=true"; fi >> "$GITHUB_OUTPUT"
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --component clippy
+          rustup default "$RUST"
+          rustup target add x86_64-pc-windows-msvc x86_64-apple-darwin aarch64-apple-darwin x86_64-unknown-linux-gnu
+      - uses: actions/cache@v6
+        id: volund
+        with:
+          path: ~/volund
+          key: volund-${{ runner.os }}-${{ env.VOLUND }}-${{ env.RUST }}
+      - name: volund
+        if: steps.volund.outputs.cache-hit != 'true'
+        run: cargo install --locked --git https://github.com/kajisho5/volund --rev "$VOLUND" --root ~/volund
+      - run: echo "$HOME/volund/bin" >> "$GITHUB_PATH"
+      - name: ビルド
+        run: |
+          volund check --lang ja
+          git diff --exit-code volund.lock
+          volund forge --target windows macos linux --lang ja
+          volund forge --lang ja
+      - name: 静的検査
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: DSPのテスト
+        run: cargo test --locked --release -- --nocapture
+      - name: 権限を保つためにtarにする
+        run: tar cf plugins.tar build/windows build/macos build/linux
+      - uses: actions/upload-artifact@v7
+        with:
+          name: plugins
+          path: plugins.tar
+
+  check:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-26, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+      - uses: actions/cache@v6
+        id: tools
+        with:
+          path: |
+            ~/volund
+            ~/validators
+          key: tools-${{ matrix.os }}-${{ env.VOLUND }}-${{ env.RUST }}-${{ env.CLAP_VALIDATOR }}-${{ env.VST3_SDK }}
+      - uses: actions/checkout@v7
+        if: steps.tools.outputs.cache-hit != 'true'
+        with:
+          repository: kajisho5/volund
+          ref: ${{ env.VOLUND }}
+          path: volund-source
+          persist-credentials: false
+      - name: volundと公式の検査ツール
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: |
+          cargo install --locked --git https://github.com/kajisho5/volund --rev "$VOLUND" --root ~/volund
+          volund-source/.github/validators.sh
+      - name: 検査ツールの場所
+        run: |
+          home=$HOME; [ "$RUNNER_OS" = Windows ] && { home=$(cygpath -m "$HOME"); exe=.exe; }
+          echo "VOLUND_CLAP_VALIDATOR=$home/validators/clap-validator$exe" >> "$GITHUB_ENV"
+          echo "VOLUND_VST3_VALIDATOR=$home/validators/vst3-validator$exe" >> "$GITHUB_ENV"
+          echo "$home/volund/bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@v8
+        with:
+          name: plugins
+      - run: tar xf plugins.tar
+      - name: 全項目の検査
+        run: volund temper --lang ja
+      - name: AUの検査（auval）
+        if: runner.os == 'macOS'
+        run: .github/auval.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: report-${{ matrix.os }}
+          path: build/temper
+          if-no-files-found: ignore
+
+  # フォークからのPRには鍵が渡らないので、動かさない
+  sign:
+    needs: build
+    if: needs.build.outputs.new == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+    uses: kajisho5/runway/.github/workflows/mac-notarize.yml@main
+    with:
+      name: ultra-feedback-suppressor
+      version: ${{ needs.build.outputs.version }}
+      build: RUST=${{ needs.build.outputs.rust }} VOLUND=${{ needs.build.outputs.volund }} .github/build-mac.sh
+      products: |
+        build/macos/*.vst3
+        build/macos/*.component
+      readme: build/README.txt
+    secrets: inherit
+
+  # 配るファイルそのものを検査する
+  check-signed:
+    needs: [check, sign]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/volund
+            ~/validators
+          key: tools-${{ matrix.os }}-${{ env.VOLUND }}-${{ env.RUST }}-${{ env.CLAP_VALIDATOR }}-${{ env.VST3_SDK }}
+          fail-on-cache-miss: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: plugins
+      - uses: actions/download-artifact@v8
+        with:
+          name: ultra-feedback-suppressor-notarized
+      - name: 署名と公証
+        run: |
+          xcrun stapler validate ./*.dmg
+          spctl -a -vv -t open --context context:primary-signature ./*.dmg
+          disk="$RUNNER_TEMP/disk"
+          hdiutil attach -nobrowse -readonly -mountpoint "$disk" ./*.dmg
+          [ -s "$disk/README.txt" ]
+          tar xf plugins.tar
+          for kind in vst3 component; do
+            plugin="Ultra Feedback Suppressor.$kind"
+            codesign --verify --strict --deep --verbose=2 "$disk/$plugin"
+            codesign --verify --test-requirement='=notarized' --verbose=2 "$disk/$plugin"
+            lipo "$disk/$plugin/Contents/MacOS/"* -verify_arch arm64 x86_64
+            rm -r "build/macos/$plugin"
+            cp -R "$disk/$plugin" build/macos/
+          done
+      - name: 署名後の全項目の検査
+        run: |
+          export VOLUND_CLAP_VALIDATOR=~/validators/clap-validator VOLUND_VST3_VALIDATOR=~/validators/vst3-validator
+          ~/volund/bin/volund temper --lang ja
+      - name: 署名後のAUの検査（auval）
+        run: .github/auval.sh
+
+  release:
+    needs: [build, check, check-signed]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: kajisho5/volund
+          ref: ${{ env.VOLUND }}
+          path: volund-source
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: plugins
+      - uses: actions/download-artifact@v8
+        with:
+          name: ultra-feedback-suppressor-notarized
+      - name: リリースを作る
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          tar xf plugins.tar
+          .github/readme.sh volund-source > build/windows/README.txt
+          (cd build/windows && zip -qry "$GITHUB_WORKSPACE/ultra-feedback-suppressor-$VERSION-windows.zip" . -x '*.clap' -x '*.clap/*')
+          mv "ultra-feedback-suppressor-$VERSION.dmg" "ultra-feedback-suppressor-$VERSION-macos.dmg"
+          gh release create "v$VERSION" ./*-windows.zip ./*-macos.dmg --target "$GITHUB_SHA" --prerelease --title "Ultra Feedback Suppressor $VERSION" --notes-file docs/RELEASE.md

@@ -1,0 +1,25 @@
+Ultra Feedback Suppressor の入れ方
+
+Windows（64ビット、Windows 10以降）
+  「Ultra Feedback Suppressor.vst3」をフォルダごと次の場所に置く
+  C:\Program Files\Common Files\VST3
+
+macOS（11以降、AppleシリコンとIntel）
+  VST3 … 「Ultra Feedback Suppressor.vst3」を /Library/Audio/Plug-Ins/VST3 に置く
+  AU   … 「Ultra Feedback Suppressor.component」を /Library/Audio/Plug-Ins/Components に置く
+
+置いたあと、DAWやホストでプラグインを再スキャンする。
+
+YAMAHA DM3、DM7、QL1で使うとき
+  1. 卓とパソコンをつなぐ。DM3とDM7はUSBかDante、QL1はDante
+     （DM3のインサートは、本体ファームウェアV2.00以降）
+  2. パソコンのVST3ホスト（DM3とDM7に付属のVST Rack Elementsなど）で、
+     マイク1chごとに1台ずつ入れる
+  3. 卓のチャンネルのINSERTで、インサートアウトとインサートインを、
+     パソコンにつないだUSBかDanteのポートにパッチする。
+     インサートポイントは、フェーダーより前（PRE FADERなど）にする
+  4. 音切れするときは、ドライバーのバッファを大きくする
+  パソコンが止まるとインサートの音も止まる。卓のINSERTをすぐ切れるようにしておく。
+  卓のchをOFFにしている間は、ノッチが少しずつ戻る。プラグインのMuteでは戻らない。
+
+使っている部品のライセンスは、この下にある。
