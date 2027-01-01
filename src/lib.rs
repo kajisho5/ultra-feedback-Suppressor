@@ -46,6 +46,9 @@ impl Effect for Suppressor {
     }
 
     fn control(&mut self, p: &Params, cx: &Context) {
+        if cx.pressed(&p.mute_button) {
+            cx.write(&p.mute, if p.mute == Mute::On { Mute::Off } else { Mute::On });
+        }
         self.goal = if p.mute == Mute::On { 0.0 } else { 1.0 };
         let Some(engine) = &self.engine else { return };
         let word = match engine.notches().get(self.slot) {
@@ -55,7 +58,7 @@ impl Effect for Suppressor {
                 active: notch.gr_db <= telemetry::ACTIVE,
                 limit: notch.limit,
             }),
-            None => telemetry::Word::Full(engine.full()),
+            None => telemetry::Word::State { full: engine.full(), muted: self.goal == 0.0 },
         };
         cx.show(&p.notches, word.pack());
         self.slot = (self.slot + 1) % telemetry::WORDS;

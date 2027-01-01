@@ -34,6 +34,13 @@ help    = "出力を止める。ハウリングが止まらないときに使う
 steps   = ["Off", "On"]
 default = "Off"
 
+# 素早い二度押しで必ず切り替わり、ホイールでは動かないように、ボタンにして `mute` を書き換える
+[[action]]
+id   = "mute_button"
+name = "Mute"
+help = "出力を止める。もう一度押すと戻る。ハウリングが止まらないときに使う"
+look = "ink"
+
 [[readout]]
 id   = "spectrum"
 name = "Spectrum"
@@ -55,6 +62,7 @@ kind = "output"
 [ui]
 theme = "dark"
 size  = [720, 520]
+hidden = ["mute"] # mute_button から動かす
 
 [[place]]
 id = "volund.title"
@@ -89,6 +97,12 @@ readout = "out"
 at      = [28, 455]
 
 [[place]]
-own    = "parts::mute"
-params = ["mute"]
-at     = [504, 404]
+own     = "parts::mute"
+readout = "notches"
+at      = [504, 404]
+
+[[place]]
+id    = "mute_button"
+at    = [512, 412]
+width = 100
+scale = 1.7

@@ -259,7 +259,7 @@ impl Piece for Curve {
                 self.quiet = 0.0;
                 match Word::unpack(*word) {
                     Word::Notch(slot, notch) => self.notches[slot] = notch,
-                    Word::Full(full) => self.full = full,
+                    Word::State { full, .. } => self.full = full,
                 }
             }
         }
@@ -478,64 +478,45 @@ impl Piece for Meter {
 
 const PAD: (f32, f32) = (188.0, 100.0);
 
-struct Switch {
-    knob: Knob,
-    on: f32,
+/// Muteの状態を見せる板。押す所は、この上に重ねた `mute_button`
+struct Plate {
+    on: bool,
+    quiet: f32, // 値が届かなくなってからの時間（秒）
     seen: Spring,
 }
 
-pub fn mute(knobs: &[Knob]) -> Box<dyn Piece> {
-    Box::new(Switch { knob: knobs[0], on: 0.0, seen: Spring::new(0.0) })
+pub fn mute(_: &[Knob]) -> Box<dyn Piece> {
+    Box::new(Plate { on: false, quiet: 0.0, seen: Spring::new(0.0) })
 }
 
-impl Piece for Switch {
+impl Piece for Plate {
     fn size(&self) -> (f32, f32) {
         PAD
     }
-    fn grabs(&self, _: Point) -> bool {
-        true
-    }
-    /// 離すのを待たず、押した瞬間に切り替える
-    fn touch(&mut self, touch: &Touch) {
-        if touch.phase == Phase::Down {
-            self.on = 1.0 - self.on;
+    fn hear(&mut self, sound: &Sound) {
+        for word in sound.left.iter().filter(|word| !word.is_nan()) {
+            if let Word::State { muted, .. } = Word::unpack(*word) {
+                (self.on, self.quiet) = (muted, 0.0);
+            }
         }
-    }
-    fn key(&mut self, key: Key, _: bool) -> bool {
-        self.on = match key {
-            Key::Right | Key::Up | Key::End => 1.0,
-            Key::Left | Key::Down | Key::Home => 0.0,
-            _ => return false,
-        };
-        true
-    }
-    fn set(&mut self, values: &[f32]) {
-        self.on = values[0].round();
-    }
-    fn values(&self) -> &[f32] {
-        std::slice::from_ref(&self.on)
     }
     fn step(&mut self, seconds: f32) -> bool {
-        self.seen.go(self.on, 0.02, 0.002, seconds)
+        self.quiet += seconds;
+        if self.quiet > STALE {
+            self.on = false;
+        }
+        self.seen.go(f32::from(u8::from(self.on)), 0.02, 0.002, seconds) || self.quiet <= STALE
     }
-    /// 入っている間は、白黒を反転する
     fn draw(&self, to: &mut Sheet) {
         let area = Area::of(0.0, 0.0, PAD.0, PAD.1);
-        to.frame(area, THIN, FAINT);
         let on = self.seen.at.clamp(0.0, 1.0);
         if on > 0.0 {
-            to.block(area, INK.times(on));
+            to.block(area, INK.times(0.28 * on));
         }
-        let ink = if on > 0.5 { GROUND } else { INK };
-        let mid = at(PAD.0 * 0.5, 40.0);
-        to.path((0..=48).map(|i| {
-            let (sin, cos) = (0.55 + (std::f32::consts::TAU - 1.1) * i as f32 / 48.0).sin_cos();
-            at(mid.x + 15.0 * sin, mid.y - 15.0 * cos)
-        }), 2.4, ink);
-        to.line(at(mid.x, mid.y - 18.0), at(mid.x, mid.y - 2.0), 2.4, ink);
-        to.text(if self.on > 0.5 { "Mute On" } else { self.knob.name() }, at(mid.x, 82.0), TITLE, ink, Side::Middle);
+        to.frame(area, if self.on { 3.0 } else { THIN }, if self.on { INK } else { FAINT });
+        to.text(if self.on { "On" } else { "Off" }, at(PAD.0 * 0.5, 84.0), NAME, if self.on { INK } else { SOFT }, Side::Middle);
     }
     fn says(&self) -> String {
-        format!("{} {}", self.knob.name(), self.knob.text(self.on))
+        format!("Mute {}", if self.on { "On" } else { "Off" })
     }
 }
