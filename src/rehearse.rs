@@ -39,6 +39,7 @@ pub struct Rehearsal {
     stage: Stage,
     time: f32, // 今の段階に入ってからの時間（秒）
     rang: [bool; MOST],
+    heard: bool, // 今回、1回でも鳴ったか
 }
 
 impl Rehearsal {
@@ -63,14 +64,13 @@ impl Rehearsal {
         if self.running() {
             self.end();
         } else {
-            self.rang = notches.map(|notch| notch.rings());
+            (self.rang, self.heard) = (notches.map(|notch| notch.rings()), false);
             self.go(Stage::Running);
         }
     }
 
     fn end(&mut self) {
-        let stage = if self.used().next().is_some() { Stage::Done } else { Stage::Idle };
-        self.go(stage);
+        self.go(if self.heard { Stage::Done } else { Stage::Idle });
     }
 
     /// 途中でも終える。入った固定ノッチは残す
@@ -97,9 +97,12 @@ impl Rehearsal {
                 for (notch, slot) in notches.iter().zip(0..) {
                     let rings = notch.rings();
                     let rang = std::mem::replace(&mut self.rang[slot], rings);
-                    if rings && !rang && !self.catch(notch.hz) {
-                        self.end();
-                        return;
+                    if rings && !rang {
+                        self.heard = true;
+                        if !self.catch(notch.hz) {
+                            self.end();
+                            return;
+                        }
                     }
                 }
                 if self.time >= LONGEST {
@@ -113,7 +116,9 @@ impl Rehearsal {
     /// 鳴った周波数に固定ノッチを入れるか、深くする。これ以上入れられなければ `false`
     fn catch(&mut self, hz: f32) -> bool {
         let near = (hz * 0.03).max(25.0);
-        if let Some(fixed) = self.fixed.iter_mut().find(|fixed| fixed.gr_db < 0.0 && (fixed.hz - hz).abs() < near) {
+        let apart = |fixed: &Fixed| (fixed.hz - hz).abs();
+        let close = self.fixed.iter_mut().filter(|fixed| fixed.gr_db < 0.0 && apart(fixed) < near);
+        if let Some(fixed) = close.min_by(|a, b| apart(a).total_cmp(&apart(b))) {
             let room = fixed.gr_db > DEEPEST_DB;
             fixed.gr_db = (fixed.gr_db + MORE_DB).max(DEEPEST_DB);
             return room;

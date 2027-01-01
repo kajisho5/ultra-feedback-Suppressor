@@ -4,7 +4,7 @@ use crate::bank::{Bank, CELL};
 use crate::detect::{Detector, MOST, Notch};
 use crate::fft::{Fft, hann, pair_power};
 use crate::layout::Layout;
-use crate::rehearse::Rehearsal;
+use crate::rehearse::{Rehearsal, Stage};
 use crate::shape::{spread, strength};
 use crate::solve::{SWEEPS, Solver};
 
@@ -74,6 +74,11 @@ impl Engine {
     /// 空きノッチがなく、止められないハウリングがある
     pub fn full(&self) -> bool {
         self.detector.full()
+    }
+
+    /// 自動ノッチに掛けるStrength。ハウリング取りの間と、終わってchフェーダーを下げてもらう間は、必ず止められるように100 %とする
+    pub fn amount(&self, strength: f32) -> f32 {
+        if self.rehearsal.stage() == Stage::Idle { strength } else { 100.0 }
     }
 
     /// ハウリング取りを始める、または終える
@@ -175,7 +180,7 @@ impl Engine {
             0 => {
                 self.detector.hop(&self.db, muted, self.rehearsal.running());
                 self.rehearsal.hop(&self.detector.notches, muted, self.seconds);
-                self.aim(amount);
+                self.aim(self.amount(amount));
                 self.solver.start(&self.goal);
             }
             SWEEPS.. => {

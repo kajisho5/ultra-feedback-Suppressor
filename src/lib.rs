@@ -31,7 +31,8 @@ struct Suppressor {
     open: f32, // Muteのゲイン。`goal` へ動く
     goal: f32,
     slot: usize,
-    kept: Kept, // 保存したはずの固定ノッチ。違う数が届いたら、プロジェクトが開かれている
+    kept: Kept, // 最後に `keep` へ渡した固定ノッチ
+    seen: Kept, // 前の `control` で `fixed` にあった数
 }
 
 impl Effect for Suppressor {
@@ -39,7 +40,7 @@ impl Effect for Suppressor {
 
     fn prepare(&mut self, p: &Params, s: &Setup) {
         let mut engine = Engine::new(s.rate);
-        self.kept = *p.fixed.now();
+        (self.kept, self.seen) = (*p.fixed.now(), *p.fixed.now());
         engine.rehearsal.load(&self.kept);
         self.engine = Some(engine);
     }
@@ -58,9 +59,12 @@ impl Effect for Suppressor {
         }
         self.goal = if p.mute == Mute::On { 0.0 } else { 1.0 };
         let Some(engine) = &mut self.engine else { return };
-        if p.fixed.changed() && *p.fixed.now() != self.kept {
-            engine.rehearsal.load(p.fixed.now());
+        // 渡した数でも、前の数でもなければ、プロジェクトが開かれた。前の数のままなら、`reset()` の直前に渡した数が捨てられただけなので、下で渡し直す
+        let saved = *p.fixed.now();
+        if saved != self.kept && saved != self.seen {
+            engine.rehearsal.load(&saved);
         }
+        self.seen = saved;
         if cx.pressed(&p.rehearse) {
             engine.rehearse();
         }
@@ -68,14 +72,14 @@ impl Effect for Suppressor {
             engine.rehearsal.erase();
         }
         self.kept = engine.rehearsal.kept();
-        if self.kept != *p.fixed.now() {
+        if self.kept != saved {
             cx.keep(&p.fixed, &self.kept);
         }
         let word = match self.slot {
             slot if slot < MOST + FIXED => match engine.notches().get(slot) {
                 Some(notch) => telemetry::Word::Notch(slot, telemetry::Notch {
                     hz: notch.hz,
-                    gr_db: shape::strength(notch.gr_db, p.strength.now()),
+                    gr_db: shape::strength(notch.gr_db, engine.amount(p.strength.now())),
                     active: notch.gr_db <= telemetry::ACTIVE,
                     limit: notch.limit,
                 }),

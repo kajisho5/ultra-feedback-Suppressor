@@ -584,6 +584,21 @@ fn rehearsal_steps() {
     now.toggle(&quiet);
     now.toggle(&quiet);
     assert_eq!(now.stage(), Stage::Idle);
+    // 前の固定ノッチが残っていても、今回何も鳴らなければ頼まない
+    let near = [1000.0, -12.0, 1040.0, -6.0];
+    let mut kept = Kept::default();
+    kept[..4].copy_from_slice(&near);
+    now.load(&kept);
+    now.toggle(&quiet);
+    now.toggle(&quiet);
+    assert_eq!(now.stage(), Stage::Idle);
+    // 近い固定ノッチが2本あれば、いちばん近いほうを深くする
+    now.toggle(&quiet);
+    hit(&mut now, 1029.0);
+    assert_eq!((now.stage(), &now.kept()[..4]), (Stage::Running, &[1000.0, -12.0, 1040.0, -9.0][..]));
+    now.toggle(&quiet);
+    assert_eq!(now.stage(), Stage::Done);
+    now.erase();
     // 止め忘れは3分で終わる。Mute中は数えない
     now.toggle(&quiet);
     (0..200).for_each(|_| now.hop(&quiet, true, 1.0));
@@ -607,6 +622,17 @@ fn rehearsal_counts_a_ring_during_the_release() {
         sound.chunks_mut(64).for_each(|cell| engine.process(&mut [cell], 100.0, false));
     }
     assert_eq!(engine.rehearsal.kept()[1], -9.0);
+}
+
+/// Strengthが0 %でも、ハウリング取りの間は止める
+#[test]
+fn rehearsal_ignores_the_strength() {
+    let mut engine = Engine::new(48000.0);
+    engine.rehearse();
+    let mut sound: Vec<f32> = (0..24000).map(|i| 0.1 * (TAU * 1000.0 * i as f32 / 48000.0).sin()).collect();
+    sound.chunks_mut(64).for_each(|cell| engine.process(&mut [cell], 0.0, false));
+    let most = sound[20000..].iter().fold(0.0_f32, |most, x| most.max(x.abs()));
+    assert!(most < 0.01, "出力が{most}");
 }
 
 #[test]
